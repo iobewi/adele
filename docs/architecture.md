@@ -11,13 +11,18 @@
 
 1. IMU HAL supplies coherent gyro/accel observations with timing and validity.
 2. Attitude estimator (future ADELE-01) yields a pitch angle and pitch rate.
-3. `balance-control` computes a clamped, signed symmetric wheel-speed command.
-4. Future independent real-time STEP/DIR generator applies the command.
-5. The existing `rust-tmc2209` library configures and diagnoses the drivers; blocking verified UART transactions must not execute in the balance control critical path.
+3. `pid-core` supplies reusable integer P/PD mathematics without robot units, clocks, sensors or actuators. PI/PID are planned separately.
+4. `balance-control` owns sample validation, arming and fault state, feedback polarity, output limits and symmetric wheel-speed commands. It depends on `pid-core`, never the reverse.
+5. Future independent real-time STEP/DIR generator applies the command.
+6. The existing `rust-tmc2209` library configures and diagnoses the drivers; blocking verified UART transactions must not execute in the balance control critical path.
 
 ## Scheduling
 
 Trigger one control step per **fresh** IMU sample, nominal 416 Hz (2.404 ms). The sample rate is an initial target, not a measured worst-case end-to-end loop deadline. Use monotonic timestamps, reject stale samples and sample time regressions. Use interrupt/timer-backed STEP generation independent from the I2C bus.
+
+## Adaptive control roadmap
+
+A future neural adaptation module will observe the controller and IMU history and propose a complete set of PID gains. `balance-control` will supervise gain acceptance and fallback; the network will have no actuator authority. The fast loop will remain a conventional regulator, including when adaptation is disabled. See [PID design](pid-design.md) for the numerical and adaptation contracts to qualify separately.
 
 ## Safety and scope
 
@@ -25,6 +30,7 @@ ADELE-00 is **not** authorized to enable motors. A control-library error must re
 
 ## Acceptance
 
+- Independent wide-integer formula checks for P/PD and legacy balance behavior.
 - Host tests for zero, sign, saturation, angular guard, stale/repeated sample, time reversal, irregular sampling, fault latch, re-arm.
 - `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
 - `cargo check --target riscv32imafc-unknown-none-elf` where installed.

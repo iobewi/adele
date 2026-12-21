@@ -5,6 +5,10 @@
 //! Input: mdeg and mdeg/s. Output: signed steps/s.
 //! This crate never enables or drives hardware.
 
+use pid_core::Pd;
+
+pub use pid_core::Gain;
+
 /// One coherent fused IMU observation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Attitude {
@@ -28,27 +32,6 @@ impl VelocityCommand {
     };
 }
 
-/// Non-negative gain = numerator / denominator.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Gain {
-    pub numerator: i32,
-    pub denominator: i32,
-}
-
-impl Gain {
-    pub const fn new(numerator: i32, denominator: i32) -> Self {
-        Self {
-            numerator,
-            denominator,
-        }
-    }
-
-    fn apply(self, value: i32) -> i64 {
-        // i32 * i32 is representable by i64.
-        i64::from(self.numerator) * i64::from(value) / i64::from(self.denominator)
-    }
-}
-
 /// Values are subject to later physical-bench qualification.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Config {
@@ -65,10 +48,8 @@ pub struct Config {
 
 impl Config {
     pub fn validate(self) -> Result<Self, Fault> {
-        if self.kp.denominator <= 0
-            || self.kd.denominator <= 0
-            || self.kp.numerator < 0
-            || self.kd.numerator < 0
+        if !self.kp.is_valid()
+            || !self.kd.is_valid()
             || self.max_steps_s <= 0
             || self.max_abs_angle_mdeg <= 0
             || self.max_sample_age_us == 0
@@ -96,6 +77,7 @@ pub enum Fault {
 /// Fails closed. The integration must independently disable motor drivers.
 pub struct BalanceController {
     config: Config,
+    pd: Pd,
     armed: bool,
     last_sample_us: Option<u64>,
     fault: Option<Fault>,
@@ -103,8 +85,11 @@ pub struct BalanceController {
 
 impl BalanceController {
     pub fn new(config: Config) -> Result<Self, Fault> {
+        let config = config.validate()?;
+        let pd = Pd::new(config.kp, config.kd).map_err(|_| Fault::InvalidConfig)?;
         Ok(Self {
-            config: config.validate()?,
+            config,
+            pd,
             armed: false,
             last_sample_us: None,
             fault: None,
@@ -169,9 +154,7 @@ impl BalanceController {
         }
 
         // u = -sign * (Kp * pitch + Kd * gyro_pitch).
-        let p = self.config.kp.apply(attitude.angle_mdeg);
-        let d = self.config.kd.apply(attitude.gyro_mdeg_s);
-        let Some(sum) = p.checked_add(d) else {
+        let Ok(sum) = self.pd.evaluate(attitude.angle_mdeg, attitude.gyro_mdeg_s) else {
             return self.fail(Fault::OutputOverflow);
         };
         let Some(negative) = sum.checked_neg() else {
@@ -357,5 +340,54 @@ mod tests {
                 .left_steps_s,
             -400
         );
+    }
+
+    #[test]
+    fn matches_original_pd_formula() {
+        let gains = [
+            (Gain::new(0, 1), Gain::new(0, 1)),
+            (Gain::new(1, 100), Gain::new(1, 1000)),
+            (Gain::new(3, 7), Gain::new(11, 13)),
+            (Gain::new(i32::MAX, 1), Gain::new(i32::MAX, 1)),
+        ];
+        let angles = [-20_000, -999, -1, 0, 1, 999, 20_000];
+        let rates = [i32::MIN, -1001, -1, 0, 1, 1001, i32::MAX];
+
+        for motor_sign in [-1, 1] {
+            for (kp, kd) in gains {
+                for angle in angles {
+                    for rate in rates {
+                        let cfg = Config {
+                            kp,
+                            kd,
+                            motor_sign,
+                            ..config()
+                        };
+                        let mut c = BalanceController::new(cfg).unwrap();
+                        c.arm().unwrap();
+                        assert_eq!(
+                            c.update(sample(0, 0, 1000), 1000),
+                            Ok(VelocityCommand::ZERO)
+                        );
+
+                        // Independent wide-integer oracle of the original law.
+                        let p = i128::from(kp.numerator) * i128::from(angle)
+                            / i128::from(kp.denominator);
+                        let d = i128::from(kd.numerator) * i128::from(rate)
+                            / i128::from(kd.denominator);
+                        let limit = i128::from(cfg.max_steps_s);
+                        let signed = -i128::from(motor_sign) * (p + d);
+                        let expected = signed.clamp(-limit, limit) as i32;
+                        assert_eq!(
+                            c.update(sample(angle, rate, 3400), 3400),
+                            Ok(VelocityCommand {
+                                left_steps_s: expected,
+                                right_steps_s: expected,
+                            })
+                        );
+                    }
+                }
+            }
+        }
     }
 }

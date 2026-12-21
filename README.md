@@ -8,4 +8,11 @@ License: **MIT**. See [LICENSE](LICENSE).
 
 **Safety:** This repository is not a qualified autonomous motor controller. Initial development is simulation/host-only. Do not energize motors or attempt free-standing balancing using the foundation alone.
 
-See the initial ADR and control-core design in the first development pull request.
+## Workspace
+
+- `pid-core`: reusable, integer-only regulator mathematics (P/PD foundation; PI/PID planned).
+- `balance-control`: robot-level orchestration, sample validation, fault handling and bounded wheel-speed demands, using `pid-core`.
+
+The planned neural adaptation will propose PID gains, not directly drive the motors. It is not implemented in the foundation.
+
+See [architecture](docs/architecture.md) and [PID design](docs/pid-design.md).
