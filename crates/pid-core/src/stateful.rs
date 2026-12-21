@@ -1,4 +1,4 @@
-//! Stateful integer PID controller with fixed gains.
+//! Stateful integer PID controller with transactional gain changes.
 
 use crate::Gain;
 
@@ -43,7 +43,7 @@ impl Limits {
     }
 }
 
-/// Fixed configuration of the stateful regulator.
+/// Configuration of the stateful regulator. Only gains can change in a cycle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PidConfig {
     pub gains: Gains,
@@ -104,6 +104,41 @@ pub struct Sample {
     pub derivative: Derivative,
 }
 
+/// Requested gain transition, selected through separate public entry points.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransitionPolicy {
+    PreserveIntegral,
+    TrackUnsaturated,
+}
+
+/// Result of a gain transition. Fallbacks always preserve the integral,
+/// except for the required zero-state behavior when Ki is disabled or enabled.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransitionOutcome {
+    Preserved,
+    Tracked,
+    TrackingUnnecessary,
+    TrackingUnavailableIntegral,
+    TrackingUnavailableSaturation,
+    TrackingUnavailableBounds,
+}
+
+/// Observation of the gain transition after the old cycle's normal integration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Transition {
+    pub previous_gains: Gains,
+    pub old_unsaturated: i128,
+    pub old_output: i32,
+    pub policy: TransitionPolicy,
+    pub outcome: TransitionOutcome,
+    /// Integral numerator after normal integration, in the old denominator.
+    pub old_integral_numerator: i128,
+    /// The numerator after rescaling, before any explicit tracking adjustment.
+    pub preserved_numerator: i128,
+    /// Tracking adjustment, in units of the new integral numerator.
+    pub tracking_offset_numerator: i128,
+}
+
 /// Coherent result of one accepted step, in the caller's units.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Snapshot {
@@ -123,6 +158,9 @@ pub struct Snapshot {
     pub anti_windup_active: bool,
     /// The wide sum was changed by output clamping.
     pub saturated: bool,
+    /// None for ordinary steps. During transitions integral limiting flags
+    /// describe the old-gain integration, and output saturation the new command.
+    pub transition: Option<Transition>,
 }
 
 /// Stateful regulator. Zero gains select P, PI, PD, PID or zero control.
@@ -171,6 +209,116 @@ impl Pid {
         sample: Sample,
         effective_limits: Limits,
     ) -> Result<Snapshot, PidError> {
+        let result = self.evaluate_step(sample, effective_limits)?;
+        self.last = Some(result);
+        Ok(result)
+    }
+
+    /// Atomically change gains as part of one accepted step. The old gains
+    /// integrate the interval once; new gains apply to the returned command.
+    /// This preservation-only entry point is intended for automatic adaptation.
+    pub fn update_gains(
+        &mut self,
+        gains: Gains,
+        sample: Sample,
+        effective_limits: Limits,
+    ) -> Result<Snapshot, PidError> {
+        self.transition(gains, sample, effective_limits, TransitionPolicy::PreserveIntegral)
+    }
+
+    /// Explicit, manual unsaturated-output tracking. Never use this entry point
+    /// for automatic adaptation. An infeasible request falls back to preservation.
+    pub fn update_gains_bumpless(
+        &mut self,
+        gains: Gains,
+        sample: Sample,
+        effective_limits: Limits,
+    ) -> Result<Snapshot, PidError> {
+        self.transition(gains, sample, effective_limits, TransitionPolicy::TrackUnsaturated)
+    }
+
+    fn transition(
+        &mut self,
+        gains: Gains,
+        sample: Sample,
+        effective_limits: Limits,
+        policy: TransitionPolicy,
+    ) -> Result<Snapshot, PidError> {
+        if !gains.is_valid() {
+            return Err(PidError::InvalidGain);
+        }
+        let old = self.evaluate_step(sample, effective_limits)?;
+        let (p, d) = self.terms(gains, sample);
+        let denominator = i128::from(gains.ki.denominator) * MICROS_PER_SECOND;
+        let integral_enabled = old.gains.ki.numerator != 0 && gains.ki.numerator != 0;
+        // Quotient/remainder decomposition avoids a potentially overflowing
+        // full-width product. Truncation preserves the whole output contribution.
+        let preserved = if integral_enabled {
+            let old_denominator = old.integral_denominator;
+            (old.integral_numerator / old_denominator) * denominator
+                + (old.integral_numerator % old_denominator) * denominator / old_denominator
+        } else {
+            0
+        };
+        let pd = i128::from(p) + d;
+        let provisional = pd + preserved / denominator;
+        let mut numerator = preserved;
+        let mut outcome = TransitionOutcome::Preserved;
+        if policy == TransitionPolicy::TrackUnsaturated {
+            if !integral_enabled {
+                outcome = TransitionOutcome::TrackingUnavailableIntegral;
+            } else if old.saturated || effective_limits.clamp_wide(provisional) != provisional {
+                outcome = TransitionOutcome::TrackingUnavailableSaturation;
+            } else if (old.gains.kp == gains.kp && old.gains.kd == gains.kd)
+                || provisional == old.unsaturated
+            {
+                outcome = TransitionOutcome::TrackingUnnecessary;
+            } else {
+                let tracking = old.unsaturated - pd;
+                let bounds = self.config.integral_limits;
+                if bounds.clamp_wide(tracking) == tracking {
+                    numerator = tracking * denominator;
+                    outcome = TransitionOutcome::Tracked;
+                } else {
+                    outcome = TransitionOutcome::TrackingUnavailableBounds;
+                }
+            }
+        }
+        let i = (numerator / denominator) as i32;
+        let unsaturated = pd + i128::from(i);
+        let output = effective_limits.clamp_wide(unsaturated) as i32;
+        let result = Snapshot {
+            gains,
+            p,
+            i,
+            d,
+            unsaturated,
+            output,
+            integral_numerator: numerator,
+            integral_denominator: denominator,
+            saturated: i128::from(output) != unsaturated,
+            transition: Some(Transition {
+                previous_gains: old.gains,
+                old_unsaturated: old.unsaturated,
+                old_output: old.output,
+                policy,
+                outcome,
+                old_integral_numerator: old.integral_numerator,
+                preserved_numerator: preserved,
+                tracking_offset_numerator: numerator - preserved,
+            }),
+            ..old
+        };
+        self.config.gains = gains;
+        self.last = Some(result);
+        Ok(result)
+    }
+
+    fn evaluate_step(
+        &self,
+        sample: Sample,
+        effective_limits: Limits,
+    ) -> Result<Snapshot, PidError> {
         if sample.elapsed_us < self.config.min_dt_us || sample.elapsed_us > self.config.max_dt_us {
             return Err(PidError::InvalidInterval);
         }
@@ -179,16 +327,7 @@ impl Pid {
         }
 
         let gains = self.config.gains;
-        let p = gains.kp.apply(sample.error);
-        let d = match sample.derivative {
-            Derivative::External(rate) => i128::from(gains.kd.apply(rate)),
-            Derivative::Calculated => self.last.as_ref().map_or(0, |last| {
-                // All subtraction and scaling are wide before the single division.
-                let difference = i128::from(sample.error) - i128::from(last.sample.error);
-                i128::from(gains.kd.numerator) * difference * MICROS_PER_SECOND
-                    / (i128::from(gains.kd.denominator) * i128::from(sample.elapsed_us))
-            }),
-        };
+        let (p, d) = self.terms(gains, sample);
 
         // See docs/pid-design.md for the full-domain bounds. J is < 2^82
         // in magnitude and one increment is < 2^94. The wide sum fits i128.
@@ -222,7 +361,7 @@ impl Pid {
         let unsaturated = pd + i128::from(i);
         // Narrow only after clamping to an inclusive i32 interval.
         let output = effective_limits.clamp_wide(unsaturated) as i32;
-        let result = Snapshot {
+        Ok(Snapshot {
             gains,
             sample,
             effective_limits,
@@ -236,8 +375,21 @@ impl Pid {
             integral_clamped: raw != bounded,
             anti_windup_active: bounded != numerator,
             saturated: i128::from(output) != unsaturated,
+            transition: None,
+        })
+    }
+
+    fn terms(&self, gains: Gains, sample: Sample) -> (i64, i128) {
+        let p = gains.kp.apply(sample.error);
+        let d = match sample.derivative {
+            Derivative::External(rate) => i128::from(gains.kd.apply(rate)),
+            Derivative::Calculated => self.last.as_ref().map_or(0, |last| {
+                // All subtraction and scaling are wide before the single division.
+                let difference = i128::from(sample.error) - i128::from(last.sample.error);
+                i128::from(gains.kd.numerator) * difference * MICROS_PER_SECOND
+                    / (i128::from(gains.kd.denominator) * i128::from(sample.elapsed_us))
+            }),
         };
-        self.last = Some(result);
-        Ok(result)
+        (p, d)
     }
 }
