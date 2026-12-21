@@ -6,7 +6,7 @@
 //! ATT-02 provides representation and mounting. ATT-03 adds known sensor-axis
 //! calibration and initial gyro offset estimation under asserted immobility.
 //! ATT-04 adds an accelerometer-only apparent gravity direction and pitch.
-//! No prediction, fused attitude estimate or motor control is provided.
+//! ATT-05 adds pure gyroscope prediction; no fusion, supervision or motor control.
 //! See the crate README for conventions.
 
 #![doc = include_str!("../README.md")]
@@ -14,6 +14,7 @@
 mod accel_reference;
 mod calibration;
 mod gyro_bias;
+mod prediction;
 
 pub use accel_reference::{
     AccelReference, AccelReferenceError, PitchError, UpDirection, FULL_NORM_ERROR_UG,
@@ -32,6 +33,8 @@ pub use gyro_bias::{
     ACCEL_RANGE_LIMIT_UG, GYRO_NORM_LIMIT_MDEG_S, GYRO_RANGE_LIMIT_MDEG_S, MAX_CALIBRATION_SAMPLES,
     MAX_INTERVAL_DOMAIN_US, MIN_INTERVAL_DOMAIN_US, MIN_OBSERVATION_US, ONE_G_UG,
 };
+
+pub use prediction::PredictionError;
 
 /// Maximum magnitude of each source specific-force component, in micro-g.
 pub const MAX_SPECIFIC_FORCE_UG: i32 = 16_000_000;

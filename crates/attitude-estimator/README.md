@@ -4,7 +4,8 @@ Hardware-independent integer inertial measurement and reduced-attitude building
 blocks. ATT-02 implements sample representation and mounting; ATT-03 adds known
 calibration and initial gyro offset estimation. ATT-04 adds an uncompensated
 accelerometer-only apparent up direction and pitch. No fused attitude
-estimate, prediction, fusion or validity for motor operation is provided yet. See
+estimate or validity for motor operation is provided yet. ATT-05 implements
+pure gyroscope prediction without fusion or supervision. See
 [ATT design](../../docs/attitude-design.md).
 
 - Source specific force: three signed micro-g components, each within +/-16g.
@@ -174,6 +175,50 @@ All intermediate magnitudes are bounded: physical square sum <=1.2e15;
 scaled Q40 square sum <3*2^80; normalization numerator <2^80.
 CORDIC gain <1.647; all vectoring intermediates fit i64. No target execution
 time or physical attitude accuracy is claimed in ATT-04.
+
+## Gyroscope propagation (ATT-05)
+
+`UpDirection::predict(corrected_body_gyro, dt_us)` is a pure, transactional
+numerical primitive. The input is an existing Q40 direction from a reference
+or previous prediction and the current calibrated, mounted gyro status
+(`Corrected<BodyAngularVelocity>`). It accepts actual elapsed intervals
+500..=10,000 us (inclusive) and corrected gyro vector norms <=2,000,000
+mdeg/s. An out-of-range interval or unavailable gyro returns a distinct
+`PredictionError` without changing the input. The interval check takes
+precedence when both inputs are invalid.
+
+The caller supplies the actual interval using checked timestamp subtraction
+and conversion before calling prediction. An arithmetic interval accepted
+here is **not** a declaration of timing, freshness, hold-error budget or
+controller eligibility. No state/history is stored and there is no
+initialization window, fallback to accel, error-budget renewal or fusion.
+The 60-second numerical qualification deliberately bypasses future gyro-only
+episode limits; it is not permission for 60 seconds of control.
+
+The current rate is held constant over the preceding interval. Each signed
+displacement component is rounded nearest (ties away from zero) in Q40:
+
+`d = round(rate_mdeg_s * dt_us * 19190098069 / 1000000000)`.
+
+Apply exactly five terms of the exponential series for `A*v = -(d cross v)`.
+Each term is rounded once using denominator `k*2^40` after the widened
+cross product, then added to the Q40 sum. Normalize the resulting vector
+using the floor integer square root of its squared Q40 norm and nearest
+signed division. The Q30 projection is only for output, never reinjected.
+
+Worst admitted rotation is 20 degrees per step; displacement norm <0.35,
+pre-normalization component magnitude <1.42*2^40, square sum <2^83,
+cross component <2^81, and normalization numerator <2^81. All fit the
+wide integer domains. The output norm and component invariants are preserved.
+A singular pitch does not invalidate the vector primitive; a later
+supervisor will refuse control without valid pitch/rate and geometry.
+
+Independent host rotation oracles cover signed axes, mixed rates,
+interval boundaries, jitter, singular and inverted geometry, 60-second
+high-rate and slow-rate trajectories, and exact Q40 arithmetic.
+The provisional entire-estimator target of 250 us on ESP32-S3 is not
+qualified by host tests or embedded compilation; actual target measurement
+remains required.
 
 All production operations are bounded, integer-only, `no_std`, allocation-free
 and hardware-independent. License: MIT.

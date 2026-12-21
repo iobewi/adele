@@ -1,15 +1,16 @@
 //! ATT-04 apparent gravity reference from calibrated body-frame specific force.
 //!
 //! Specific force is not a direct measurement of gravity during translation.
-//! This module does not apply an acceleration aid, compute innovation, propagate
-//! attitude or authorize control. It returns a geometric reference and a
-//! norm-only heuristic for later fusion.
+//! Reference construction does not apply an acceleration aid, compute
+//! innovation or authorize control. It returns a geometric reference and a
+//! norm-only heuristic for later fusion. UpDirection also exposes pure ATT-05
+//! numerical propagation independently of reference construction.
 
 use crate::{
     BodySample, BodySpecificForce, Corrected, SampleTime, MAX_CORRECTED_SPECIFIC_FORCE_UG,
 };
 
-const Q40_ONE: i64 = 1_i64 << 40;
+pub(super) const Q40_ONE: i64 = 1_i64 << 40;
 const Q40_TO_Q30_SHIFT: u32 = 10;
 const SINGULAR_LATERAL_Q40: i64 = 95_828_752_579; // round(sin(5 deg) * 2^40)
 
@@ -43,11 +44,26 @@ pub enum PitchError {
 /// A reference derived from accelerometer specific force can be physically
 /// wrong under linear acceleration; it is not an authoritative attitude.
 /// Public Q30 projection is rounded for consumers and must not be fed back
-/// into future internal prediction/fusion state.
+/// into internal prediction or future fusion state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UpDirection([i64; 3]);
 
 impl UpDirection {
+    /// Predict the next up-direction using the corrected body-frame gyro as
+    /// constant over the preceding interval (500..=10,000 us).
+    ///
+    /// Pure numerical operation: no timestamps, fusion, initialization,
+    /// freshness or motor eligibility. The caller must compute the actual
+    /// elapsed interval without narrowing/wrapping and enforce supervision.
+    /// On rejection the input direction remains unchanged.
+    pub fn predict(
+        self,
+        angular_velocity: Corrected<crate::BodyAngularVelocity>,
+        dt_us: u32,
+    ) -> Result<Self, crate::PredictionError> {
+        crate::prediction::predict_q40(self.0, angular_velocity, dt_us).map(Self)
+    }
+
     /// Public signed Q30 projection, components within +/-2^30.
     pub fn q30(self) -> [i32; 3] {
         self.0
@@ -162,7 +178,7 @@ impl AccelReference {
 // Fixed count restoring square root. 32 steps for a u64 domain, 64 for u128.
 // The largest starting bit is 2^126; root+bit is bounded by the algorithm
 // (root < 2^127 during the first shift), so no u128 overflow is possible.
-fn sqrt_floor(value: u128, steps: u32) -> u128 {
+pub(super) fn sqrt_floor(value: u128, steps: u32) -> u128 {
     let mut remainder = value;
     let mut root = 0_u128;
     let mut bit = 1_u128 << (2 * (steps - 1));
@@ -179,13 +195,13 @@ fn sqrt_floor(value: u128, steps: u32) -> u128 {
     root
 }
 
-fn square(value: i64) -> u128 {
+pub(super) fn square(value: i64) -> u128 {
     let magnitude = u128::from(value.unsigned_abs());
     magnitude * magnitude
 }
 
 // Denominator is positive and all products are bounded by <2^82 here.
-fn div_round(numerator: i128, denominator: i128) -> i128 {
+pub(super) fn div_round(numerator: i128, denominator: i128) -> i128 {
     let quotient = numerator / denominator;
     let remainder = numerator % denominator;
     if remainder.unsigned_abs() * 2 >= denominator as u128 {
