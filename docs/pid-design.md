@@ -34,7 +34,17 @@ No assumption is made about division latency on a 32-bit target.
 
 ### Discretization and rounding
 
-For each accepted sample, dt is an elapsed interval, not an absolute clock.
+For each accepted sample, dt is the elapsed interval since the last **accepted**
+sample, not since the last attempted call and not an absolute clock. The
+caller owns the monotonic timestamps and commits its reference timestamp
+only when the regulator accepts a cycle. A rejected call changes neither
+the regulator state nor that reference; the next attempt must use the full
+elapsed interval from the last accepted sample. If that interval exceeds
+the configured maximum, reject it, then let the caller decide whether to
+fault or explicitly reset and establish a new time origin. Never silently
+clip dt, count a rejected interval twice, or invent a nominal interval.
+The regulator validates dt but cannot independently verify a caller's clock.
+
 With T = 1_000_000 microseconds/s:
 
 ```text
@@ -54,19 +64,37 @@ sub-unit integral increments exactly at fixed Ki, including cancellation
 across a sign change. Right-endpoint rectangular integration means that the
 current error is treated as constant over the supplied dt; different
 partitions of a constant-error interval yield identical J absent limits.
-The first valid cycle integrates its supplied interval, but its internally
-calculated derivative is zero (no preceding sample); an external derivative
-is valid on that first cycle. Reset clears J, preceding error and observations.
-Every accepted cycle records the current error, even with D disabled or external.
-A changing setpoint can cause derivative kick in calculated mode; a caller
-can instead supply its chosen rate (for constant target, negative measured
-rate). No extra derivative filter is imposed; optional filter design is
-deferred because the appropriate bandwidth is plant-specific.
+After construction or reset, the caller must first establish a real time
+origin. Do not call step until a positive, measured interval is available.
+The first accepted step integrates that supplied interval, with internally
+calculated derivative zero (no preceding accepted error). An external
+derivative is valid on that step. Reset clears J, preceding error and
+observations; it also requires the caller to re-establish its time origin.
+In balance-control the first valid IMU sample continues to establish timing
+and return zero; it is not a PID step. The next valid sample supplies the
+elapsed interval and external measured rate. Existing arming, rejection
+and fault-latching contracts remain unchanged.
+
+Every accepted step records the current error, even with D disabled or
+external. Computed error differentiation is an explicit opt-in generic
+strategy; it is never selected implicitly or used to differentiate the
+robot's setpoint. A changing setpoint can cause derivative kick in calculated
+mode. The balance integration retains the external rate (for a constant
+target, negative measured rate), with its existing feedback polarity.
+No extra derivative filter is imposed; optional filter design is deferred
+because the appropriate bandwidth is plant-specific.
+
+Truncation toward zero is symmetric but its integral output has a dead band:
+I is zero for -Dn < J < Dn, where Dn = ki.d*T. Exact fractional state is
+retained inside this interval; it is not discarded or rounded on every step.
 
 ### Bounds and error behavior
 
 Output and integral bounds are independently configurable closed i32 intervals
-(min <= max); integral bounds must contain zero. Optional per-cycle effective
+(min <= max); integral bounds must contain zero. For nonzero Ki, the exact
+closed numerator bounds are J_min = I_min*Dn and J_max = I_max*Dn,
+where Dn = ki.d*T. No fractional overshoot beyond these endpoints is allowed.
+With zero Ki, J is always zero. Optional per-cycle effective
 output limits must be a nonempty subinterval of the configured output limits.
 They represent known actuator restrictions in the same U units, not an
 actuator API. Unreported downstream limits cannot be compensated.
@@ -109,25 +137,71 @@ With zero Ki, J is zero and integration is disabled.
 Pure integral clamping alone cannot respond to current P+D saturation.
 Back-calculation requires a separate gain and time-discretization contract.
 Conditional integration plus bounded state requires neither, limits
-persistent windup, and supports per-cycle effective limits.
+persistent windup, and supports per-cycle effective limits. If effective
+limits tighten and the existing integral contribution is already outside
+the newly permitted output region, this policy holds an outward-moving
+integral instead of forcibly resetting it. Inward-moving error can unwind
+it. This intentional limitation avoids treating actuator saturation as an
+integrator reset. Immediate integral tracking or back-calculation on limit
+changes would be a separate explicit strategy; it is not implied by the
+conditional-integration contract.
 
 ### Transactional gain adaptation
 
-Validate all three candidate gains before changing anything. A gain-update
-cycle first evaluates the old controller on the **same input** (including dt
-and effective limits). Use its saturated output as the target and its updated
-integral contribution as the reference. If Kp/Kd are unchanged, preserve
-the old integral output contribution by rescaling J to the new Ki denominator.
-If Kp or Kd changes and Ki is nonzero, set J to the old output target minus
-the new P and D, limited by configured integral bounds. The transition cycle
-does not integrate again; subsequent cycles use the new Ki.
-When the old Ki is zero and Kp/Kd are unchanged, reactivation starts at zero.
-When the new Ki is zero, clear J; no artificial bias may remain in P/PD.
-Continuity is limited by integral bounds, disabled I, available output
-authority, quantization and effective restrictions. A transition snapshot
-will report the achieved result and old-output reference; perfect continuity
-cannot be promised. Rate-of-change limits and stability of gain proposals
-belong to the caller, not this crate.
+Validate all three candidate gains and all other step inputs before changing
+anything. Evaluate the old controller on the **same input** (including dt
+and effective limits) in temporary state, integrating at most once using
+old Ki and the old anti-windup policy. Compute new P and D for the same
+sample and the same prior accepted error, before committing any update.
+The transition does not integrate a second time; future steps use new Ki.
+
+**Default: preserve integral contribution.** If both old and new Ki are
+nonzero, rescale the accepted old integral numerator to the new Ki
+denominator using the quotient/remainder rule above. The whole integral
+output stays identical, even if Kp, Ki or Kd changes or either command
+saturates. No output-tracking correction is added. A changed denominator
+can discard less than one unit of the new numerator per update; do not
+promise lossless fractions across repeated denominator changes. If new Ki
+is zero, clear J. If old Ki is zero and new Ki is nonzero, start from zero,
+including when Kp/Kd change simultaneously. Repeated gain changes alone
+cannot create integral bias (apart from bounded fractional truncation
+toward zero when rescaling); normal error integration still applies.
+This default is the only transition policy to be used by a neural gain
+supervisor.
+
+**Explicit optional policy: track unsaturated output.** A separate caller
+choice may request bumpless tracking, never implicitly. Only if both Ki
+values are nonzero, the old unsaturated output lies inside the effective
+closed output interval, and the new provisional unsaturated output with
+preserved integral also lies inside that interval, may tracking be attempted.
+If Kp/Kd are unchanged, or the provisional output already equals the old
+output, preserve the rescaled integral unchanged. Otherwise compute
+I_track = old_unsaturated - P_new - D_new in i128. Only if I_track is within
+the configured integral bounds may J be set to I_track*new_Dn, where
+new_Dn = new_ki.d*T. This makes the new output equal the old unsaturated
+output exactly; it may replace fractional state and inject an intentional
+integral offset. If any condition fails, use the default preservation
+policy, not a clipped tracking offset. In particular never track a
+clamped old output, or compensate a newly saturated provisional output.
+Disabling or re-enabling Ki takes precedence over tracking.
+Repeated explicit tracking can introduce a persistent offset even in the
+unsaturated region; it is not permitted for automatic gain adaptation.
+
+For example, with output limits [-400,400], old P=1000, old I=D=0,
+new P=100 and nonzero Ki on both sides, the old command is 400 and the
+new command must be 100 with J=0 under either policy. The prohibited
+tracking rule would set I=300. With unsaturated old P=100, new P=60,
+old I=D=0 and integral bounds including 40, default preservation yields
+60, whereas explicit tracking may yield 100 with I=40. These examples
+compare the gain transition after the old cycle's normal integral update.
+
+A transition snapshot reports the old unsaturated and saturated commands,
+the new command, requested/applied policy or fallback, and any tracking
+offset separately from the normal error-integration contribution. Commit
+new gains, state, preceding error and observations atomically on success.
+Invalid inputs leave everything unchanged. The caller must enforce
+gain-rate limits, jointly validated gain bounds and output supervision;
+perfect continuity and closed-loop stability are not guaranteed.
 
 ### Observability and real-time constraints
 
@@ -136,6 +210,15 @@ unsaturated and saturated commands, integral state and anti-windup status,
 and any transition reference. The controller does not log or allocate.
 The implementation must use a fixed number of bounded integer operations;
 the wide divisions and state size require measurement/compilation checks.
+Retain i128 for the full-domain reference implementation: an integral
+increment can require 94 bits. A validated reduced-domain i64 specialization
+may be considered only after measured need, with bit-for-bit equivalence
+to the reference over its declared domain; it cannot replace the generic
+full-domain contract. No claim is made about worst-case execution time
+from host tests or code size. PID-02 exit requires a successful ESP32-S3
+Xtensa compile in debug and release (with core rebuild if needed), in
+addition to RISC-V and host checks. Later latency and memory qualification
+must distinguish measured results from estimates.
 The nominal 416 Hz robot loop gives about 2.404 ms for the **whole loop**,
 not a PID-only execution budget.
 
