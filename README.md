@@ -10,6 +10,7 @@ License: **MIT**. See [LICENSE](LICENSE).
 
 ## Workspace
 
+- `attitude-estimator`: [integer inertial samples, mounting and acceleration-aid contracts](crates/attitude-estimator/README.md); estimator algorithms are not implemented yet.
 - `pid-core`: reusable, integer-only [P, PI, PD and PID regulator](crates/pid-core/README.md).
 - `balance-control`: robot-level orchestration, sample validation, fault handling and bounded wheel-speed demands, using `pid-core`.
 
