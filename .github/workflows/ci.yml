@@ -2,16 +2,41 @@ name: Rust
 on:
   push:
   pull_request:
+
+permissions:
+  contents: read
+
 jobs:
   host:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
           targets: riscv32imafc-unknown-none-elf
+      - run: rustc -Vv && cargo -V && rustfmt -V && cargo clippy -V
+      - run: git diff --check
+      - run: cargo tree --workspace
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --release --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - run: cargo test --release --workspace
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
       - run: cargo check --workspace --target riscv32imafc-unknown-none-elf
+      - run: cargo check --release --workspace --target riscv32imafc-unknown-none-elf
+      - run: cargo build --workspace --target riscv32imafc-unknown-none-elf
+      - run: cargo build --release --workspace --target riscv32imafc-unknown-none-elf
+
+  xtensa:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash scripts/install-xtensa.sh "$RUNNER_TEMP/adele-esp"
+      - run: cargo +esp build --workspace --target xtensa-esp32s3-none-elf -Zbuild-std=core
+      - run: cargo +esp build --release --workspace --target xtensa-esp32s3-none-elf -Zbuild-std=core
