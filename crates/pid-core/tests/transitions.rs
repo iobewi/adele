@@ -65,8 +65,18 @@ fn saturated_old_command_never_injects_integral_ce1() {
 fn tracking_is_explicit_and_never_uses_clipped_offset() {
     for (bound, kp, expected, outcome) in [
         (400, Gain::new(3, 5), 100, TransitionOutcome::Tracked),
-        (5, Gain::new(3, 5), 60, TransitionOutcome::TrackingUnavailableBounds),
-        (400, Gain::new(10, 1), 400, TransitionOutcome::TrackingUnavailableSaturation),
+        (
+            5,
+            Gain::new(3, 5),
+            60,
+            TransitionOutcome::TrackingUnavailableBounds,
+        ),
+        (
+            400,
+            Gain::new(10, 1),
+            400,
+            TransitionOutcome::TrackingUnavailableSaturation,
+        ),
         (400, ONE, 100, TransitionOutcome::TrackingUnnecessary),
     ] {
         let mut regulator = pid(gains(ONE, ONE, ZERO), Limits::new(-bound, bound));
@@ -81,7 +91,10 @@ fn tracking_is_explicit_and_never_uses_clipped_offset() {
             assert_eq!(t.tracking_offset_numerator, 0);
         } else {
             assert_eq!(result.i, 40);
-            assert_eq!(t.preserved_numerator + t.tracking_offset_numerator, result.integral_numerator);
+            assert_eq!(
+                t.preserved_numerator + t.tracking_offset_numerator,
+                result.integral_numerator
+            );
         }
     }
     let mut regulator = pid(gains(ONE, ONE, ZERO), LIMITS);
@@ -96,7 +109,9 @@ fn tracking_is_explicit_and_never_uses_clipped_offset() {
 fn integrates_once_old_ki_and_commits_new_configuration() {
     let mut regulator = pid(gains(ZERO, ONE, ZERO), LIMITS);
     let new = gains(ZERO, Gain::new(2, 1), ZERO);
-    let result = regulator.update_gains(new, sample(4, 1_000_000), LIMITS).unwrap();
+    let result = regulator
+        .update_gains(new, sample(4, 1_000_000), LIMITS)
+        .unwrap();
     assert_eq!(result.i, 4);
     assert_eq!(result.gains, new);
     assert_eq!(regulator.config().gains, new);
@@ -112,7 +127,10 @@ fn disabling_and_reenabling_integral_clears_state() {
         .update_gains_bumpless(gains(ONE, ZERO, ZERO), sample(0, 1), LIMITS)
         .unwrap();
     assert_eq!(disabled.integral_numerator, 0);
-    assert_eq!(disabled.transition.unwrap().outcome, TransitionOutcome::TrackingUnavailableIntegral);
+    assert_eq!(
+        disabled.transition.unwrap().outcome,
+        TransitionOutcome::TrackingUnavailableIntegral
+    );
     let enabled = regulator
         .update_gains_bumpless(gains(ONE, ONE, ZERO), sample(4, 1_000_000), LIMITS)
         .unwrap();
@@ -161,7 +179,10 @@ fn large_denominator_rescaling_works_at_integral_bound() {
         )
         .unwrap();
     assert_eq!(changed.i, 400);
-    assert_eq!(changed.integral_numerator, 400 * changed.integral_denominator);
+    assert_eq!(
+        changed.integral_numerator,
+        400 * changed.integral_denominator
+    );
 }
 
 #[test]
@@ -175,9 +196,19 @@ fn invalid_transition_is_atomic_and_derivative_uses_same_previous_error() {
         ..sample(10, 1_000_000)
     };
     for (g, s, l, err) in [
-        (gains(ONE, Gain::new(1, 0), ONE), input, LIMITS, PidError::InvalidGain),
+        (
+            gains(ONE, Gain::new(1, 0), ONE),
+            input,
+            LIMITS,
+            PidError::InvalidGain,
+        ),
         (new, sample(10, 0), LIMITS, PidError::InvalidInterval),
-        (new, input, Limits::new(-401, 400), PidError::InvalidEffectiveLimits),
+        (
+            new,
+            input,
+            Limits::new(-401, 400),
+            PidError::InvalidEffectiveLimits,
+        ),
     ] {
         assert_eq!(regulator.update_gains(g, s, l), Err(err));
         assert_eq!(regulator, saved);
