@@ -30,8 +30,8 @@ fn derivative_oracle_across_extremes_intervals_and_source_switches() {
                         derivative: Derivative::External(after),
                         ..first
                     };
-                    let exp = i128::from(kd.numerator) * i128::from(after)
-                        / i128::from(kd.denominator);
+                    let exp =
+                        i128::from(kd.numerator) * i128::from(after) / i128::from(kd.denominator);
                     assert_eq!(pid.step(external).unwrap().d, exp);
                     let rejected = Sample {
                         error: 77,
