@@ -1,5 +1,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
+#![doc = include_str!("../README.md")]
 
 //! Integer feedback-control mathematics, independent of sensors and actuators.
 //!
