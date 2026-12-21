@@ -1,10 +1,29 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-//! Integer inertial measurement and frame contracts.
+//! Integer inertial measurement, frame and calibration contracts.
 //!
-//! ATT-02 provides representation only: no calibration, prediction, fusion,
-//! timing policy or motor control. See the crate README for conventions.
+//! ATT-02 provides representation and mounting. ATT-03 adds known sensor-axis
+//! calibration and initial gyro offset estimation under asserted immobility.
+//! No prediction, fusion, attitude estimate or motor control is provided.
+//! See the crate README for conventions.
+
+mod calibration;
+mod gyro_bias;
+
+pub use calibration::{
+    AccelCalibration, BodyAngularVelocity, BodySample, BodySpecificForce, Calibration,
+    CalibrationError, Corrected, CorrectedAngularVelocity, CorrectedSensorSample,
+    CorrectedSpecificForce, GyroCalibration, MAX_ACCEL_OFFSET_UG,
+    MAX_CORRECTED_ANGULAR_RATE_NORM_MDEG_S, MAX_CORRECTED_SPECIFIC_FORCE_UG,
+    MAX_GYRO_OFFSET_MDEG_S, MAX_SCALE_PPM, MIN_SCALE_PPM, NOMINAL_SCALE_PPM,
+};
+pub use gyro_bias::{
+    CalibrationTiming, Calibrator, GyroBiasRejection, GyroBiasReport, GyroBiasState, Immobility,
+    ImmobilizationAssertion, InvalidTiming, Unavailable, ACCEL_NORM_TOLERANCE_UG,
+    ACCEL_RANGE_LIMIT_UG, GYRO_NORM_LIMIT_MDEG_S, GYRO_RANGE_LIMIT_MDEG_S, MAX_CALIBRATION_SAMPLES,
+    MAX_INTERVAL_DOMAIN_US, MIN_INTERVAL_DOMAIN_US, MIN_OBSERVATION_US, ONE_G_UG,
+};
 
 /// Maximum magnitude of each source specific-force component, in micro-g.
 pub const MAX_SPECIFIC_FORCE_UG: i32 = 16_000_000;
