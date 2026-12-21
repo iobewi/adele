@@ -104,12 +104,15 @@ impl BalanceController {
     }
 
     /// Explicit arm; the first valid sample only establishes time origin.
+    /// Calling arm again while armed preserves the existing sample history.
     pub fn arm(&mut self) -> Result<(), Fault> {
         if let Some(fault) = self.fault {
             return Err(fault);
         }
-        self.armed = true;
-        self.last_sample_us = None;
+        if !self.armed {
+            self.armed = true;
+            self.last_sample_us = None;
+        }
         Ok(())
     }
 
@@ -303,6 +306,46 @@ mod tests {
         assert_eq!(
             c.update(sample(0, 0, 1000), 1000),
             Err(Fault::BadSampleInterval)
+        );
+    }
+
+    #[test]
+    fn repeated_arm_preserves_temporal_checks() {
+        let cases = [
+            (1000_u64, 1000_u64, Fault::BadSampleInterval),
+            (999, 3400, Fault::TimeRegression),
+            (1100, 3400, Fault::BadSampleInterval),
+            (5000, 5000, Fault::BadSampleInterval),
+        ];
+        for (next_sample_us, now_us, fault) in cases {
+            let mut c = armed();
+            c.update(sample(0, 0, 1000), 1000).unwrap();
+            assert!(c.arm().is_ok());
+            assert!(c.is_armed());
+            assert_eq!(
+                c.update(sample(0, 0, next_sample_us), now_us),
+                Err(fault)
+            );
+            assert_eq!(c.fault(), Some(fault));
+            assert!(!c.is_armed());
+        }
+    }
+
+    #[test]
+    fn repeated_arm_does_not_skip_first_sample_or_invalidate_valid_next_sample() {
+        let mut c = armed();
+        assert!(c.arm().is_ok());
+        assert_eq!(
+            c.update(sample(1000, 0, 1000), 1000),
+            Ok(VelocityCommand::ZERO)
+        );
+        assert!(c.arm().is_ok());
+        assert_eq!(
+            c.update(sample(1000, 0, 3400), 3400),
+            Ok(VelocityCommand {
+                left_steps_s: -10,
+                right_steps_s: -10,
+            })
         );
     }
 
