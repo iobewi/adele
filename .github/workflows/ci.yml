@@ -24,6 +24,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - run: cargo test -p pid-core --test observability -- --nocapture
       - run: cargo test --release --workspace
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
       - run: cargo check --workspace --target riscv32imafc-unknown-none-elf
