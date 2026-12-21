@@ -118,7 +118,7 @@ fn sign_zero_and_singularity_threshold() {
         reference([500_000, 0, 500_000]).unwrap().pitch_mdeg(),
         Ok(-45_000)
     );
-    for p_mdeg in [-85_010, -84_990, -1, 0, 1, 84_990, 85_010] {
+    for p_mdeg in [-85_010_i32, -84_990, -1, 0, 1, 84_990, 85_010] {
         let p = (f64::from(p_mdeg) / 1_000.0).to_radians();
         let force = [
             (-p.sin() * 1_000_000.0).round() as i32,
