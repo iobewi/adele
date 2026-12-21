@@ -1,11 +1,11 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-//! A bounded, hardware-independent pitch PD control core for self-balancing robots.
+//! A bounded, hardware-independent pitch PD/PID control core for self-balancing robots.
 //! Input: mdeg and mdeg/s. Output: signed steps/s.
 //! This crate never enables or drives hardware.
 
-use pid_core::Pd;
+use pid_core::{Derivative, Gains, Limits, Pd, Pid, PidConfig, Sample, Snapshot};
 
 pub use pid_core::Gain;
 
@@ -78,6 +78,7 @@ pub enum Fault {
 pub struct BalanceController {
     config: Config,
     pd: Pd,
+    pid: Option<Pid>,
     armed: bool,
     last_sample_us: Option<u64>,
     fault: Option<Fault>,
@@ -90,10 +91,47 @@ impl BalanceController {
         Ok(Self {
             config,
             pd,
+            pid: None,
             armed: false,
             last_sample_us: None,
             fault: None,
         })
+    }
+
+    /// Explicit opt-in stateful control. The default constructor remains PD.
+    /// Integral limits are expressed in pre-polarity signed steps/s.
+    /// The generic PID uses u32 microsecond intervals, so this constructor
+    /// rejects configurations whose maximum accepted interval exceeds u32::MAX.
+    /// No gains are physically qualified by this constructor.
+    pub fn new_with_pid(config: Config, ki: Gain, integral_limits: Limits) -> Result<Self, Fault> {
+        let mut controller = Self::new(config)?;
+        let limit = config.max_steps_s;
+        let pid = Pid::new(PidConfig {
+            gains: Gains {
+                kp: config.kp,
+                ki,
+                kd: config.kd,
+            },
+            output_limits: Limits::new(-limit, limit),
+            integral_limits,
+            min_dt_us: u32::try_from(config.min_interval_us).map_err(|_| Fault::InvalidConfig)?,
+            max_dt_us: u32::try_from(config.max_interval_us).map_err(|_| Fault::InvalidConfig)?,
+        })
+        .map_err(|_| Fault::InvalidConfig)?;
+        controller.pid = Some(pid);
+        Ok(controller)
+    }
+
+    /// The last accepted stateful cycle, in pre-polarity output coordinates.
+    /// None in the legacy PD mode or after reset/arm/disarm/fault.
+    pub fn pid_snapshot(&self) -> Option<&Snapshot> {
+        self.pid.as_ref().and_then(Pid::last_snapshot)
+    }
+
+    fn reset_pid(&mut self) {
+        if let Some(pid) = &mut self.pid {
+            pid.reset();
+        }
     }
 
     /// The caller must independently inhibit hardware.
@@ -101,6 +139,7 @@ impl BalanceController {
         self.armed = false;
         self.last_sample_us = None;
         self.fault = None;
+        self.reset_pid();
     }
 
     /// Explicit arm; the first valid sample only establishes time origin.
@@ -112,6 +151,7 @@ impl BalanceController {
         if !self.armed {
             self.armed = true;
             self.last_sample_us = None;
+            self.reset_pid();
         }
         Ok(())
     }
@@ -142,23 +182,39 @@ impl BalanceController {
             return self.fail(Fault::ExcessiveTilt);
         }
 
-        let first = self.last_sample_us.is_none();
-        if let Some(previous) = self.last_sample_us {
-            let Some(interval) = attitude.sample_us.checked_sub(previous) else {
-                return self.fail(Fault::TimeRegression);
-            };
-            if interval < self.config.min_interval_us || interval > self.config.max_interval_us {
-                return self.fail(Fault::BadSampleInterval);
-            }
-        }
-        self.last_sample_us = Some(attitude.sample_us);
-        if first {
+        let Some(previous) = self.last_sample_us else {
+            // Establish the real time origin without evaluating either law.
+            self.reset_pid();
+            self.last_sample_us = Some(attitude.sample_us);
             return Ok(VelocityCommand::ZERO);
+        };
+        let Some(interval) = attitude.sample_us.checked_sub(previous) else {
+            return self.fail(Fault::TimeRegression);
+        };
+        if interval < self.config.min_interval_us || interval > self.config.max_interval_us {
+            return self.fail(Fault::BadSampleInterval);
         }
 
-        // u = -sign * (Kp * pitch + Kd * gyro_pitch).
-        let Ok(sum) = self.pd.evaluate(attitude.angle_mdeg, attitude.gyro_mdeg_s) else {
-            return self.fail(Fault::OutputOverflow);
+        // Maintain the historical measured pitch/rate convention and apply
+        // motor polarity afterwards. This avoids negating i32::MIN as i32.
+        // On the stateful path the output is already bounded symmetrically.
+        let sum = if let Some(pid) = &mut self.pid {
+            let Ok(elapsed_us) = u32::try_from(interval) else {
+                return self.fail(Fault::BadSampleInterval);
+            };
+            let Ok(result) = pid.step(Sample {
+                error: attitude.angle_mdeg,
+                elapsed_us,
+                derivative: Derivative::External(attitude.gyro_mdeg_s),
+            }) else {
+                return self.fail(Fault::BadSampleInterval);
+            };
+            i64::from(result.output)
+        } else {
+            let Ok(sum) = self.pd.evaluate(attitude.angle_mdeg, attitude.gyro_mdeg_s) else {
+                return self.fail(Fault::OutputOverflow);
+            };
+            sum
         };
         let Some(negative) = sum.checked_neg() else {
             return self.fail(Fault::OutputOverflow);
@@ -173,6 +229,8 @@ impl BalanceController {
         };
         let limit = i64::from(self.config.max_steps_s);
         let value = signed.clamp(-limit, limit) as i32;
+        // Only a fully accepted command advances the temporal reference.
+        self.last_sample_us = Some(attitude.sample_us);
         Ok(VelocityCommand {
             left_steps_s: value,
             right_steps_s: value,
@@ -182,6 +240,7 @@ impl BalanceController {
     fn fail<T>(&mut self, fault: Fault) -> Result<T, Fault> {
         self.fault = Some(fault);
         self.armed = false;
+        self.reset_pid();
         Err(fault)
     }
 }

@@ -11,8 +11,8 @@
 
 1. IMU HAL supplies coherent gyro/accel observations with timing and validity.
 2. Attitude estimator (future ADELE-01) yields a pitch angle and pitch rate.
-3. `pid-core` supplies reusable integer P/PD mathematics without robot units, clocks, sensors or actuators. PI/PID are planned separately.
-4. `balance-control` owns sample validation, arming and fault state, feedback polarity, output limits and symmetric wheel-speed commands. It depends on `pid-core`, never the reverse.
+3. `pid-core` supplies reusable integer P/PI/PD/PID mathematics without robot units, clocks, sensors or actuators. The legacy stateless PD evaluator remains available.
+4. `balance-control` owns sample validation, arming and fault state, feedback polarity, output limits and symmetric wheel-speed commands. It depends on `pid-core`, never the reverse. The default constructor retains the stateless PD law; the explicit stateful constructor uses measured pitch/rate before the historical motor polarity and integrates only after a real time origin. After a fault, disarm or new arm, the PID state is cleared; repeated arm while armed preserves history. The caller advances sample time only after acceptance. The stateful mode requires a microsecond interval representable as u32; the legacy mode retains its u64 domain.
 5. Future independent real-time STEP/DIR generator applies the command.
 6. The existing `rust-tmc2209` library configures and diagnoses the drivers; blocking verified UART transactions must not execute in the balance control critical path.
 
@@ -22,7 +22,7 @@ Trigger one control step per **fresh** IMU sample, nominal 416 Hz (2.404 ms). Th
 
 ## Adaptive control roadmap
 
-A future neural adaptation module will observe the controller and IMU history and propose a complete set of PID gains. `balance-control` will supervise gain acceptance and fallback; the network will have no actuator authority. The fast loop will remain a conventional regulator, including when adaptation is disabled. See [PID design](pid-design.md) for the numerical and adaptation contracts to qualify separately.
+A future neural adaptation module will observe the controller and IMU history and propose a complete set of PID gains. `balance-control` will supervise gain acceptance and fallback; the network will have no actuator authority. The fast loop will remain a conventional regulator, including when adaptation is disabled. The generic PID supports separate preservation-only and explicit tracking methods. Future adaptation must expose only preservation, reject inappropriate Ki transitions, and constrain gain modulation. See [PID design](pid-design.md) for the numerical and adaptation contracts.
 
 ## Safety and scope
 
