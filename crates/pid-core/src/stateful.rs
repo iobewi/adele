@@ -194,8 +194,9 @@ impl Pid {
         // in magnitude and one increment is < 2^94. The wide sum fits i128.
         let denominator = i128::from(gains.ki.denominator) * MICROS_PER_SECOND;
         let previous = self.last.as_ref().map_or(0, |last| last.integral_numerator);
-        let increment =
-            i128::from(gains.ki.numerator) * i128::from(sample.error) * i128::from(sample.elapsed_us);
+        let increment = i128::from(gains.ki.numerator)
+            * i128::from(sample.error)
+            * i128::from(sample.elapsed_us);
         let raw = previous + increment;
         let bounds = self.config.integral_limits;
         let bounded = raw.clamp(
