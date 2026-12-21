@@ -81,7 +81,11 @@ fn fractional_crossings_stop_at_exact_bound() {
     }
     assert_eq!(pid.last_snapshot().unwrap().integral_numerator, 2_000_000);
     for _ in 0..5 {
-        pid.step(Sample { error: -1, ..sample }).unwrap();
+        pid.step(Sample {
+            error: -1,
+            ..sample
+        })
+        .unwrap();
     }
     let snap = pid.last_snapshot().unwrap();
     assert_eq!(snap.integral_numerator, -1_000_000);
