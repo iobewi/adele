@@ -20,7 +20,7 @@ fn integral_limits_and_conditional_integration_against_discrete_oracle() {
         .unwrap();
         let mut i = 0_i32;
         for n in 0..400 {
-            let error = sign * ((n * 11) % 13 - 6);
+            let error: i32 = sign * ((n * 11) % 13 - 6);
             let limits = if n % 5 == 0 {
                 Limits::new(-3, 5)
             } else {
