@@ -37,7 +37,10 @@ pub struct Gain {
 
 impl Gain {
     pub const fn new(numerator: i32, denominator: i32) -> Self {
-        Self { numerator, denominator }
+        Self {
+            numerator,
+            denominator,
+        }
     }
 
     fn apply(self, value: i32) -> i64 {
@@ -134,11 +137,7 @@ impl BalanceController {
     }
 
     /// Run once per NEW IMU sample; do not infer new data from a timer tick.
-    pub fn update(
-        &mut self,
-        attitude: Attitude,
-        now_us: u64,
-    ) -> Result<VelocityCommand, Fault> {
+    pub fn update(&mut self, attitude: Attitude, now_us: u64) -> Result<VelocityCommand, Fault> {
         if let Some(fault) = self.fault {
             return Err(fault);
         }
@@ -219,7 +218,11 @@ mod tests {
     }
 
     fn sample(angle: i32, gyro: i32, time: u64) -> Attitude {
-        Attitude { angle_mdeg: angle, gyro_mdeg_s: gyro, sample_us: time }
+        Attitude {
+            angle_mdeg: angle,
+            gyro_mdeg_s: gyro,
+            sample_us: time,
+        }
     }
 
     fn armed() -> BalanceController {
@@ -232,7 +235,10 @@ mod tests {
     fn rejects_invalid_configuration() {
         let mut bad = config();
         bad.kp.denominator = 0;
-        assert!(matches!(BalanceController::new(bad), Err(Fault::InvalidConfig)));
+        assert!(matches!(
+            BalanceController::new(bad),
+            Err(Fault::InvalidConfig)
+        ));
     }
 
     #[test]
@@ -245,8 +251,14 @@ mod tests {
     #[test]
     fn first_sample_and_zero() {
         let mut c = armed();
-        assert_eq!(c.update(sample(1000, 0, 1000), 1000), Ok(VelocityCommand::ZERO));
-        assert_eq!(c.update(sample(0, 0, 3400), 3400), Ok(VelocityCommand::ZERO));
+        assert_eq!(
+            c.update(sample(1000, 0, 1000), 1000),
+            Ok(VelocityCommand::ZERO)
+        );
+        assert_eq!(
+            c.update(sample(0, 0, 3400), 3400),
+            Ok(VelocityCommand::ZERO)
+        );
     }
 
     #[test]
@@ -265,20 +277,31 @@ mod tests {
         let mut c = BalanceController::new(cfg).unwrap();
         c.arm().unwrap();
         c.update(sample(0, 0, 1000), 1000).unwrap();
-        assert_eq!(c.update(sample(1000, 0, 3400), 3400).unwrap().left_steps_s, 10);
+        assert_eq!(
+            c.update(sample(1000, 0, 3400), 3400).unwrap().left_steps_s,
+            10
+        );
     }
 
     #[test]
     fn output_is_saturated() {
         let mut c = armed();
         c.update(sample(0, 0, 1000), 1000).unwrap();
-        assert_eq!(c.update(sample(20_000, 500_000, 3400), 3400).unwrap().left_steps_s, -400);
+        assert_eq!(
+            c.update(sample(20_000, 500_000, 3400), 3400)
+                .unwrap()
+                .left_steps_s,
+            -400
+        );
     }
 
     #[test]
     fn tilt_fault_is_latched_until_disarm() {
         let mut c = armed();
-        assert_eq!(c.update(sample(20_001, 0, 1000), 1000), Err(Fault::ExcessiveTilt));
+        assert_eq!(
+            c.update(sample(20_001, 0, 1000), 1000),
+            Err(Fault::ExcessiveTilt)
+        );
         assert_eq!(c.arm(), Err(Fault::ExcessiveTilt));
         c.disarm();
         assert!(c.arm().is_ok());
@@ -294,21 +317,30 @@ mod tests {
     fn repeated_sample_is_rejected() {
         let mut c = armed();
         c.update(sample(0, 0, 1000), 1000).unwrap();
-        assert_eq!(c.update(sample(0, 0, 1000), 1000), Err(Fault::BadSampleInterval));
+        assert_eq!(
+            c.update(sample(0, 0, 1000), 1000),
+            Err(Fault::BadSampleInterval)
+        );
     }
 
     #[test]
     fn backwards_sample_time_is_rejected() {
         let mut c = armed();
         c.update(sample(0, 0, 3400), 3400).unwrap();
-        assert_eq!(c.update(sample(0, 0, 1000), 3400), Err(Fault::TimeRegression));
+        assert_eq!(
+            c.update(sample(0, 0, 1000), 3400),
+            Err(Fault::TimeRegression)
+        );
     }
 
     #[test]
     fn interval_outside_bounds_is_rejected() {
         let mut c = armed();
         c.update(sample(0, 0, 1000), 1000).unwrap();
-        assert_eq!(c.update(sample(0, 0, 5000), 5000), Err(Fault::BadSampleInterval));
+        assert_eq!(
+            c.update(sample(0, 0, 5000), 5000),
+            Err(Fault::BadSampleInterval)
+        );
     }
 
     #[test]
@@ -319,6 +351,11 @@ mod tests {
         let mut c = BalanceController::new(cfg).unwrap();
         c.arm().unwrap();
         c.update(sample(0, 0, 1000), 1000).unwrap();
-        assert_eq!(c.update(sample(0, i32::MAX, 3400), 3400).unwrap().left_steps_s, -400);
+        assert_eq!(
+            c.update(sample(0, i32::MAX, 3400), 3400)
+                .unwrap()
+                .left_steps_s,
+            -400
+        );
     }
 }
