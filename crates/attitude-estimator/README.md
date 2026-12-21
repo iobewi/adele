@@ -92,6 +92,13 @@ immobility, replaced parameters or `abort` reject the window. Gaps are not
 bridged. `report()` exposes state, counts, real duration, extrema, estimate,
 current parameters and the rejection reason.
 
+Explicit `replace_calibration` installs the supplied validated parameters
+and discards all previous session evidence, including timestamps, counts,
+extrema and estimated offsets, even if the parameters are unchanged.
+A collecting session becomes `Rejected(CalibrationReplaced)`; otherwise
+the session becomes `Idle`. The timing configuration is retained.
+A new explicit session is required to obtain another accepted estimate.
+
 Physical limits: the assertion of immobility is a precondition, not a
 measured fact; low gyro rates do not prove immobility (constant rotation or
 steady motion can pass); constant acceleration is indistinguishable from tilt

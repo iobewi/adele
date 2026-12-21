@@ -497,6 +497,103 @@ fn c12_rejected_windows_preserve_previous_parameters() {
 }
 
 #[test]
+fn replacing_calibration_discards_session_evidence_in_all_states() {
+    let previous = base_calibration();
+    let timing = CalibrationTiming::new(1_500, 3_000).unwrap();
+    let bias = [900, -900, 900];
+
+    for initial in [
+        St::Idle,
+        St::Collecting,
+        St::Accepted,
+        St::Rejected(R::Aborted),
+    ] {
+        let mut c = Calibrator::new(previous);
+        if initial != St::Idle {
+            c.begin_gyro_bias(ASSERT, timing);
+            let count = if initial == St::Accepted { 2_000 } else { 100 };
+            run(&mut c, &regular(0, 2_404, count), |_| UPRIGHT, |_| bias);
+            if initial == St::Rejected(R::Aborted) {
+                c.abort();
+            }
+            assert!(c.report().accepted_samples > 0);
+        }
+        assert_eq!(c.state(), initial);
+        if initial == St::Accepted {
+            assert_eq!(c.report().estimated_offsets_mdeg_s, Some(bias));
+            assert_eq!(c.calibration().gyro().offsets_mdeg_s(), bias);
+        }
+
+        let retained_timing = c.report().timing;
+        c.replace_calibration(Calibration::IDENTITY);
+        let expected = if initial == St::Collecting {
+            St::Rejected(R::CalibrationReplaced)
+        } else {
+            St::Idle
+        };
+        let report = c.report();
+        assert_eq!(c.state(), expected);
+        assert_eq!(report.state, expected);
+        assert_eq!(c.calibration(), Calibration::IDENTITY);
+        assert_eq!(report.calibration, Calibration::IDENTITY);
+        assert_eq!(report.timing, retained_timing);
+        assert_eq!(report.accepted_samples, 0);
+        assert_eq!(report.observed_duration_us, 0);
+        assert_eq!(report.first_sample, None);
+        assert_eq!(report.last_sample, None);
+        assert_eq!(report.gyro_min_mdeg_s, None);
+        assert_eq!(report.gyro_max_mdeg_s, None);
+        assert_eq!(report.accel_min_ug, None);
+        assert_eq!(report.accel_max_ug, None);
+        assert_eq!(report.estimated_offsets_mdeg_s, None);
+
+        // A sample alone cannot restore the previous session or its estimate.
+        let observation = sample(10_000_000, UPRIGHT, bias);
+        assert_eq!(c.observe(&observation, Immobility::Maintained), expected);
+        assert_eq!(c.report(), report);
+        assert_eq!(
+            c.correct(&observation)
+                .angular_velocity
+                .available()
+                .unwrap()
+                .mdeg_s(),
+            bias
+        );
+    }
+}
+
+#[test]
+fn replacing_with_identical_parameters_still_requires_new_session() {
+    let mut c = start(base_calibration());
+    let bias = [900, -900, 900];
+    let (state, _) = run(&mut c, &regular(0, 2_404, 2_000), |_| UPRIGHT, |_| bias);
+    assert_eq!(state, St::Accepted);
+    let known = c.calibration();
+    c.replace_calibration(known);
+    assert_eq!(c.state(), St::Idle);
+    assert_eq!(c.report().estimated_offsets_mdeg_s, None);
+    assert_eq!(c.report().accepted_samples, 0);
+    assert_eq!(c.calibration(), known);
+
+    c.begin_gyro_bias(ASSERT, CalibrationTiming::REFERENCE);
+    let next_bias = [100, -200, 300];
+    let (state, _) = run(
+        &mut c,
+        &regular(10_000_000, 2_404, 2_000),
+        |_| UPRIGHT,
+        |_| next_bias,
+    );
+    assert_eq!(state, St::Accepted);
+    assert_eq!(c.report().estimated_offsets_mdeg_s, Some(next_bias));
+    assert_eq!(c.calibration().gyro().offsets_mdeg_s(), next_bias);
+    assert_eq!(
+        c.calibration().gyro().scales_ppm(),
+        known.gyro().scales_ppm()
+    );
+    assert_eq!(c.calibration().accel(), known.accel());
+}
+
+#[test]
 fn supervision_report_is_coherent_during_collection() {
     let mut c = start(base_calibration());
     let gyro = |k: usize| [100 + (k % 7) as i32, -50 - (k % 5) as i32, (k % 3) as i32];

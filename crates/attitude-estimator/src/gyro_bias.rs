@@ -97,7 +97,8 @@ pub enum Unavailable {
     OutOfCorrectedDomain,
 }
 
-/// Reason a calibration window was rejected. Previous parameters are kept.
+/// Reason a calibration window was rejected. A rejected window does not
+/// install estimated offsets; explicit replacement installs the supplied parameters.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GyroBiasRejection {
     ImmobilizationInterrupted,
@@ -125,7 +126,8 @@ pub enum GyroBiasState {
     Collecting,
     /// The estimated offsets replaced the gyro offsets; scales are unchanged.
     Accepted,
-    /// The window was rejected; the previous parameters are unchanged.
+    /// The window was rejected; no estimated offsets were installed.
+    /// CalibrationReplaced indicates an explicit installation of known parameters.
     Rejected(GyroBiasRejection),
 }
 
@@ -198,13 +200,22 @@ impl Calibrator {
         self.state
     }
 
-    /// Install validated known parameters. An ongoing window is rejected,
-    /// since its consistency checks used the previous parameters.
+    /// Install validated known parameters and discard earlier session evidence.
+    ///
+    /// An ongoing window is rejected: its consistency checks used the old
+    /// parameters. In every other state, return to Idle. This also applies
+    /// when the supplied parameters equal the current ones. No previous
+    /// estimate, timestamps or extrema describe the replacement calibration.
+    /// The timing configuration is retained until the next explicit session.
     pub fn replace_calibration(&mut self, calibration: Calibration) {
-        if self.state == GyroBiasState::Collecting {
-            self.state = GyroBiasState::Rejected(GyroBiasRejection::CalibrationReplaced);
-        }
+        self.state = if self.state == GyroBiasState::Collecting {
+            GyroBiasState::Rejected(GyroBiasRejection::CalibrationReplaced)
+        } else {
+            GyroBiasState::Idle
+        };
         self.calibration = calibration;
+        self.window = None;
+        self.estimate = None;
     }
 
     /// Correct a sample with the current calibration (sensor frame).
