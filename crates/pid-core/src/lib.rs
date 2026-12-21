@@ -3,8 +3,12 @@
 
 //! Integer feedback-control mathematics, independent of sensors and actuators.
 //!
-//! The foundation implements P and PD with an externally supplied derivative.
+//! Stateless P/PD and a stateful, fixed-gain P/PI/PD/PID controller.
 //! The caller owns units, timekeeping, feedback polarity and actuator limits.
+
+mod stateful;
+
+pub use stateful::{Derivative, Gains, Limits, Pid, PidConfig, PidError, Sample, Snapshot};
 
 /// Rational gain. Valid gains have a non-negative numerator and positive denominator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
