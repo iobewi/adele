@@ -44,9 +44,18 @@ fn validates_each_configuration_field() {
     let valid = config(ONE, ONE, ONE);
     for invalid in [Gain::new(-1, 1), Gain::new(1, 0), Gain::new(0, -1)] {
         for gains in [
-            Gains { kp: invalid, ..valid.gains },
-            Gains { ki: invalid, ..valid.gains },
-            Gains { kd: invalid, ..valid.gains },
+            Gains {
+                kp: invalid,
+                ..valid.gains
+            },
+            Gains {
+                ki: invalid,
+                ..valid.gains
+            },
+            Gains {
+                kd: invalid,
+                ..valid.gains
+            },
         ] {
             assert_eq!(
                 Pid::new(PidConfig { gains, ..valid }),
@@ -55,12 +64,48 @@ fn validates_each_configuration_field() {
         }
     }
     for (output_limits, integral_limits, min_dt_us, max_dt_us, error) in [
-        (Limits::new(1, -1), valid.integral_limits, 1, 1, PidError::InvalidOutputLimits),
-        (valid.output_limits, Limits::new(1, 2), 1, 1, PidError::InvalidIntegralLimits),
-        (valid.output_limits, Limits::new(-2, -1), 1, 1, PidError::InvalidIntegralLimits),
-        (valid.output_limits, Limits::new(1, -1), 1, 1, PidError::InvalidIntegralLimits),
-        (valid.output_limits, valid.integral_limits, 0, 1, PidError::InvalidIntervalLimits),
-        (valid.output_limits, valid.integral_limits, 2, 1, PidError::InvalidIntervalLimits),
+        (
+            Limits::new(1, -1),
+            valid.integral_limits,
+            1,
+            1,
+            PidError::InvalidOutputLimits,
+        ),
+        (
+            valid.output_limits,
+            Limits::new(1, 2),
+            1,
+            1,
+            PidError::InvalidIntegralLimits,
+        ),
+        (
+            valid.output_limits,
+            Limits::new(-2, -1),
+            1,
+            1,
+            PidError::InvalidIntegralLimits,
+        ),
+        (
+            valid.output_limits,
+            Limits::new(1, -1),
+            1,
+            1,
+            PidError::InvalidIntegralLimits,
+        ),
+        (
+            valid.output_limits,
+            valid.integral_limits,
+            0,
+            1,
+            PidError::InvalidIntervalLimits,
+        ),
+        (
+            valid.output_limits,
+            valid.integral_limits,
+            2,
+            1,
+            PidError::InvalidIntervalLimits,
+        ),
     ] {
         assert_eq!(
             Pid::new(PidConfig {
@@ -134,16 +179,19 @@ fn pd_wide_oracle_and_legacy_equivalence() {
             let mut pid = Pid::new(config(kp, ZERO, kd)).unwrap();
             for error in values {
                 for rate in values {
-                    let p = i128::from(kp.numerator) * i128::from(error)
-                        / i128::from(kp.denominator);
-                    let d = i128::from(kd.numerator) * i128::from(rate)
-                        / i128::from(kd.denominator);
+                    let p =
+                        i128::from(kp.numerator) * i128::from(error) / i128::from(kp.denominator);
+                    let d =
+                        i128::from(kd.numerator) * i128::from(rate) / i128::from(kd.denominator);
                     let expected = p + d;
                     let actual = pid.step(external(error, rate, 2404)).unwrap();
                     assert_eq!(i128::from(actual.p), p);
                     assert_eq!(actual.d, d);
                     assert_eq!(actual.unsaturated, expected);
-                    assert_eq!(actual.unsaturated, i128::from(legacy.evaluate(error, rate).unwrap()));
+                    assert_eq!(
+                        actual.unsaturated,
+                        i128::from(legacy.evaluate(error, rate).unwrap())
+                    );
                     assert_eq!(actual.i, 0);
                     assert_eq!(actual.integral_numerator, 0);
                     assert_eq!(
@@ -201,10 +249,8 @@ fn computed_derivative_preserves_full_width_and_single_rounding() {
         derivative: Derivative::Calculated,
     };
     let result = pid.step(sample).unwrap();
-    let expected = i128::from(i32::MAX)
-        * (i128::from(i32::MAX) - i128::from(i32::MIN))
-        * 1_000_000
-        / 7;
+    let expected =
+        i128::from(i32::MAX) * (i128::from(i32::MAX) - i128::from(i32::MIN)) * 1_000_000 / 7;
     assert_eq!(result.d, expected);
     assert_eq!(result.output, i32::MAX);
     assert!(result.saturated);
