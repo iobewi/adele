@@ -52,11 +52,14 @@ fn explicit_zero_ki_matches_original_for_both_polarities() {
                 for rate in [i32::MIN, -1001, -1, 0, 1, 1001, i32::MAX] {
                     time += 2404;
                     let measurement = sample(angle, rate, time);
-                    assert_eq!(legacy.update(measurement, time), stateful.update(measurement, time));
-                    let p = i128::from(kp.numerator) * i128::from(angle)
-                        / i128::from(kp.denominator);
-                    let d = i128::from(kd.numerator) * i128::from(rate)
-                        / i128::from(kd.denominator);
+                    assert_eq!(
+                        legacy.update(measurement, time),
+                        stateful.update(measurement, time)
+                    );
+                    let p =
+                        i128::from(kp.numerator) * i128::from(angle) / i128::from(kp.denominator);
+                    let d =
+                        i128::from(kd.numerator) * i128::from(rate) / i128::from(kd.denominator);
                     let snap = stateful.pid_snapshot().unwrap();
                     assert_eq!(snap.unsaturated, p + d);
                     assert_eq!(snap.i, 0);
@@ -68,27 +71,50 @@ fn explicit_zero_ki_matches_original_for_both_polarities() {
 
 #[test]
 fn integrator_resets_at_lifecycle_boundaries_but_repeated_arm_is_idempotent() {
-    let mut c = BalanceController::new_with_pid(config(), Gain::new(1, 1), Limits::new(-100, 100))
-        .unwrap();
+    let mut c =
+        BalanceController::new_with_pid(config(), Gain::new(1, 1), Limits::new(-100, 100)).unwrap();
     c.arm().unwrap();
-    assert_eq!(c.update(sample(1000, 0, 1000), 1000), Ok(VelocityCommand::ZERO));
+    assert_eq!(
+        c.update(sample(1000, 0, 1000), 1000),
+        Ok(VelocityCommand::ZERO)
+    );
     assert_eq!(c.pid_snapshot(), None);
-    assert_eq!(c.update(sample(1000, 0, 3400), 3400).unwrap().left_steps_s, -12);
+    assert_eq!(
+        c.update(sample(1000, 0, 3400), 3400).unwrap().left_steps_s,
+        -12
+    );
     let previous = *c.pid_snapshot().unwrap();
     assert_eq!(previous.integral_numerator, 2_400_000);
     c.arm().unwrap();
     assert_eq!(c.pid_snapshot(), Some(&previous));
-    assert_eq!(c.update(sample(1000, 0, 5800), 5800).unwrap().left_steps_s, -14);
-    assert_eq!(c.update(sample(1000, 0, 5800), 5800), Err(Fault::BadSampleInterval));
+    assert_eq!(
+        c.update(sample(1000, 0, 5800), 5800).unwrap().left_steps_s,
+        -14
+    );
+    assert_eq!(
+        c.update(sample(1000, 0, 5800), 5800),
+        Err(Fault::BadSampleInterval)
+    );
     assert_eq!(c.pid_snapshot(), None);
     assert_eq!(c.arm(), Err(Fault::BadSampleInterval));
     c.disarm();
     c.arm().unwrap();
-    assert_eq!(c.update(sample(1000, 0, 9000), 9000), Ok(VelocityCommand::ZERO));
-    assert_eq!(c.update(sample(1000, 0, 11_400), 11_400).unwrap().left_steps_s, -12);
+    assert_eq!(
+        c.update(sample(1000, 0, 9000), 9000),
+        Ok(VelocityCommand::ZERO)
+    );
+    assert_eq!(
+        c.update(sample(1000, 0, 11_400), 11_400)
+            .unwrap()
+            .left_steps_s,
+        -12
+    );
     c.disarm();
     assert_eq!(c.pid_snapshot(), None);
-    assert_eq!(c.update(sample(1000, 0, 14_000), 14_000), Err(Fault::NotArmed));
+    assert_eq!(
+        c.update(sample(1000, 0, 14_000), 14_000),
+        Err(Fault::NotArmed)
+    );
 }
 
 #[test]
