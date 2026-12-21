@@ -1,0 +1,35 @@
+{
+    "name": "Adele — Rust / ESP32",
+    "workspaceFolder": "/workspace",
+    "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
+    "mounts": [
+        "source=iobewi-claude-state,target=/root/.claude,type=volume"
+    ],
+    "containerEnv": {
+        "RUST_BACKTRACE": "1"
+    },
+    "customizations": {
+        "vscode": {
+            "extensions": [
+                "rust-lang.rust-analyzer",
+                "tamasfe.even-better-toml"
+            ],
+            "settings": {
+                "rust-analyzer.check.command": "check",
+                "rust-analyzer.cargo.target": "riscv32imafc-unknown-none-elf"
+            }
+        }
+    },
+    "remoteUser": "root",
+    "image": "ghcr.io/iobewi/rust-dev:latest",
+    "postCreateCommand": [
+        "bash",
+        "-lc",
+        "set -e; if ! rustup run stable rustc --version >/dev/null 2>&1; then rustup toolchain install stable --profile minimal; fi; rustup component add --toolchain stable rust-src rustfmt clippy; rustup target add --toolchain stable riscv32imafc-unknown-none-elf; if ! command -v espup >/dev/null 2>&1; then cargo +stable install --locked espup; fi; if ! rustup run esp rustc --version >/dev/null 2>&1; then espup install --targets esp32s3; fi; if ! command -v espflash >/dev/null 2>&1; then cargo +stable install --locked espflash --version 4.7.0; fi; if [ -f \"$HOME/export-esp.sh\" ]; then source \"$HOME/export-esp.sh\"; fi; rustc +stable --version; rustc +esp --version; espflash --version"
+    ],
+    "postStartCommand": [
+        "bash",
+        "-lc",
+        "if [ -f \"$HOME/export-esp.sh\" ] && ! grep -Fq 'source \"$HOME/export-esp.sh\"' \"$HOME/.bashrc\" 2>/dev/null; then printf '\\n[ ! -f \"$HOME/export-esp.sh\" ] || source \"$HOME/export-esp.sh\"\\n' >> \"$HOME/.bashrc\"; fi"
+    ]
+}
