@@ -10,9 +10,11 @@ License: **MIT**. See [LICENSE](LICENSE).
 
 ## Workspace
 
-- `pid-core`: reusable, integer-only regulator mathematics (P/PD foundation; PI/PID planned).
+- `pid-core`: reusable, integer-only [P, PI, PD and PID regulator](crates/pid-core/README.md).
 - `balance-control`: robot-level orchestration, sample validation, fault handling and bounded wheel-speed demands, using `pid-core`.
 
-The planned neural adaptation will propose PID gains, not directly drive the motors. It is not implemented in the foundation.
+The planned neural adaptation will propose PID gains, not directly drive the motors. The regulator supports transactional changes, but the neural supervisor is not implemented.
 
 See [architecture](docs/architecture.md) and [PID design](docs/pid-design.md).
+
+The default balance controller remains the qualified legacy PD law. The stateful PID mode requires explicit opt-in via `BalanceController::new_with_pid`; neither mode is authorized for motor operation before physical qualification.
