@@ -41,13 +41,7 @@ fn exact_fractional_rectangular_accumulation_contract() {
 fn denominator_rescaling_preserves_whole_output() {
     for old in [1_i128, 7, 1_000_000, 2_147_483_647_000_000] {
         for new in [1_i128, 11, 1_000_000, 2_147_483_647_000_000] {
-            for whole in [
-                i128::from(i32::MIN) + 1,
-                -1,
-                0,
-                1,
-                i128::from(i32::MAX) - 1,
-            ] {
+            for whole in [i128::from(i32::MIN) + 1, -1, 0, 1, i128::from(i32::MAX) - 1] {
                 for fraction in [0, old - 1, 1 - old] {
                     let j = whole * old + fraction;
                     let mapped = (j / old) * new + (j % old) * new / old;
