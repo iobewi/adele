@@ -322,10 +322,7 @@ mod tests {
             c.update(sample(0, 0, 1000), 1000).unwrap();
             assert!(c.arm().is_ok());
             assert!(c.is_armed());
-            assert_eq!(
-                c.update(sample(0, 0, next_sample_us), now_us),
-                Err(fault)
-            );
+            assert_eq!(c.update(sample(0, 0, next_sample_us), now_us), Err(fault));
             assert_eq!(c.fault(), Some(fault));
             assert!(!c.is_armed());
         }
