@@ -9,6 +9,8 @@
 //! No prediction, fused attitude estimate or motor control is provided.
 //! See the crate README for conventions.
 
+#![doc = include_str!("../README.md")]
+
 mod accel_reference;
 mod calibration;
 mod gyro_bias;

@@ -274,6 +274,86 @@ fn cordic_atan2_nonnegative_x(mut y: i64, mut x: i64) -> i64 {
 mod tests {
     use super::*;
 
+    // Independent integer fixtures: common scale, exact integer square root,
+    // then nearest signed quotient (ties away from zero). These assert the
+    // rounding contract, rather than only the norm and direction tolerances.
+    #[test]
+    fn normalization_rounds_components_bit_exactly() {
+        for (axes, expected) in [
+            ([1, 2, 1_000_000], [1_099_512, 2_199_023, 1_099_511_627_774]),
+            (
+                [-1, -2, 1_000_000],
+                [-1_099_512, -2_199_023, 1_099_511_627_774],
+            ),
+            ([9, 0, 1_000_000], [9_895_605, 0, 1_099_511_627_732]),
+            ([-9, 0, 1_000_000], [-9_895_605, 0, 1_099_511_627_732]),
+        ] {
+            assert_eq!(normalize_physical(axes).0, expected);
+        }
+    }
+
+    #[test]
+    fn public_projection_rounds_components_bit_exactly() {
+        assert_eq!(
+            normalize_physical([1, 2, 1_000_000]).q30(),
+            [1_074, 2_147, 1_073_741_824]
+        );
+        assert_eq!(
+            normalize_physical([-1, -2, 1_000_000]).q30(),
+            [-1_074, -2_147, 1_073_741_824]
+        );
+        // White-box half-LSB boundaries in the Q40 -> Q30 conversion.
+        for (input, expected) in [(511, 0), (512, 1), (513, 1), (1536, 2)] {
+            assert_eq!(
+                UpDirection([input, -input, 0]).q30(),
+                [expected, -expected, 0]
+            );
+        }
+    }
+
+    #[test]
+    fn pitch_rounds_microdegrees_to_nearest_millidegree() {
+        // Independent CORDIC reference: these nonzero inputs yield +/-515
+        // microdegrees, so truncation would incorrectly return zero.
+        for sign in [-1, 1] {
+            let up = normalize_physical([-sign * 9, 0, 1_000_000]);
+            assert_eq!(up.pitch_mdeg(), Ok(sign));
+        }
+        for (input, expected) in [(499, 0), (500, 1), (501, 1), (1500, 2)] {
+            assert_eq!(div_round(input, 1_000), expected);
+            assert_eq!(div_round(-input, 1_000), -expected);
+        }
+    }
+
+    #[test]
+    fn cordic_rounds_both_signed_shifts_bit_exactly() {
+        // Fixtures constructed near vectoring decision boundaries. The
+        // integer oracle uses mathematical nearest signed division by 2^k
+        // and independently rounded atan constants. Arithmetic-right-shift
+        // truncation of either update changes at least one final angle.
+        for (y, x, expected) in [
+            (88_028_681_907, 1_095_982_103_310, 4_592_108),
+            (795_975_081_455, 758_517_955_830, 46_380_335),
+        ] {
+            assert_eq!(cordic_atan2_nonnegative_x(y, x), expected);
+            assert_eq!(cordic_atan2_nonnegative_x(-y, x), -expected);
+        }
+    }
+
+    #[test]
+    fn singularity_uses_strict_integer_threshold() {
+        let threshold = 95_828_752_579_i64;
+        for lateral in [threshold - 1, threshold, threshold + 1] {
+            let x = sqrt_floor(square(Q40_ONE) - square(lateral), 64) as i64;
+            for sign in [-1, 1] {
+                for (y, z) in [(lateral, 0), (0, lateral)] {
+                    let result = UpDirection([sign * x, y, z]).pitch_mdeg();
+                    assert_eq!(result.is_err(), lateral < threshold);
+                }
+            }
+        }
+    }
+
     #[test]
     fn sqrt_floor_exact_brackets_and_integer_limits() {
         for steps in [32, 64] {

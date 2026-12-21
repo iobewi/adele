@@ -129,7 +129,12 @@ Pitch follows the documented positive nose-down convention:
 `atan2(-u_x, sqrt(u_y*u_y + u_z*u_z))`, output mdeg. The implementation uses
 24 CORDIC vectoring iterations with microdegree constants, nearest signed
 shifts, and nearest mdeg rounding. Pitch is unavailable when the lateral
-norm is below sin(5 degrees) in Q40; the unit vector remains available.
+norm, computed as floor(sqrt(u_y^2 + u_z^2)) on the internal Q40
+components, is strictly below 95,828,752,579 (= round(sin(5 degrees) *
+2^40)); equality is nonsingular. The unit vector remains available.
+This is the discrete Q40 decision, not an exact comparison on the
+unquantized direction. Independent boundary testing observed differences
+from the continuous predicate only within 0.523 Q40 LSB of its threshold.
 A separate upper-hemisphere flag reports u_z > 0, not control validity.
 For example, an inverted robot can have zero pitch.
 
@@ -142,8 +147,19 @@ translation can do likewise. ATT-06 will separately implement optional
 qualified compensation and innovation-based correction.
 
 ```rust
-use attitude_estimator::{AccelReference, Calibration, Mounting};
-// sample is a coherent caller-supplied InertialSample.
+use attitude_estimator::{
+    AccelReference, AccelerationAid, Calibration, InertialSample, Measurement,
+    Mounting, SampleTime, SpecificForce,
+};
+// Example coherent caller-supplied InertialSample.
+let sample = InertialSample {
+    sample_time: SampleTime::from_us(2404),
+    specific_force: Measurement::Available(
+        SpecificForce::from_ug([0, 0, 1_000_000]).unwrap(),
+    ),
+    angular_velocity: Measurement::Missing,
+    acceleration_aid: AccelerationAid::Absent,
+};
 let body = Calibration::IDENTITY.correct_and_mount(&sample, Mounting::IDENTITY);
 if let Ok(reference) = AccelReference::from_sample(&body) {
     let apparent_up_q30 = reference.up().q30();

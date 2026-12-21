@@ -79,6 +79,14 @@ It agrees with the existing external derivative on planar motion and does
 not differentiate the filtered angle. It represents the gyro-predicted
 kinematic rate, not the derivative of the accelerometer correction.
 Do not present it as valid when sqrt(u_y^2+u_z^2) < sin(5 degrees).
+The implemented discrete singularity predicate (N3) uses internal Q40
+components: floor(sqrt(u_y^2+u_z^2)) < round(sin(5 degrees)*2^40)
+= 95,828,752,579. Equality is nonsingular. This predicate governs the
+quantized state, not the continuous input before normalization. The
+ATT-04 independent boundary campaign (122,506,006 vectors) observed 30
+differences from the continuous predicate, all within 0.523 Q40 LSB of
+its threshold (<1 LSB observed; not a general error bound). No pitch
+accuracy tolerance or control envelope is changed.
 Expose the vector even when pitch extraction is singular. Pitch alone cannot
 distinguish upright from inverted: ATT-08 must require the upright hemisphere
 and an explicitly configured lateral tilt envelope before arming or driving.
@@ -434,7 +442,7 @@ post-hoc relaxation.
 | --- | --- | --- |
 | N1 | all 24 proper permutations, invalid/reflected axes, scales/offsets, extreme accepted/rejected inputs | exact rounded reference; no panic/unchecked overflow |
 | N2 | normalized nonzero admissible vectors, dense orientation grid incl. axes and boundaries | internal vector norm error <=8 Q40 LSB; public Q30 vector norm error <=8 Q30 LSB; orientation <=0.002 degrees versus equivalent input oracle |
-| N3 | pitch extraction for nonsingular orientations incl. quadrants | <=2 mdeg vs oracle; singular output rejected; inverted not admissible for control |
+| N3 | pitch extraction for nonsingular orientations incl. quadrants | <=2 mdeg vs oracle; singular output rejected by the discrete Q40 predicate in section 3; inverted not admissible for control |
 | N4 | independent constant-rate prediction, 1..2000 deg/s in multiple axes, dt extremes and jitter | single-step direction error <=0.001 degree versus exact rotation of quantized input; 60s sparse 10ms max-rate rotation <=1 degree cumulative arithmetic error |
 | N5 | +/-1 mdeg/s constant rotation, all axes and mixed directions, dt=500us and 2404us (final interval adjusted or oracle evaluated at actual timestamp), jitter and non-axis-aligned starting vectors; 60s gyro-only numeric primitive isolated from supervision timeout | absolute integrated change error <=2 mdeg versus independent analytic rotation; no systematic zeroing; specifically kill mutation reducing internal increments or state to Q30 |
 | N6 | fusion against independent real-valued recurrence on identical quantized inputs and score decisions, 10s | <=0.01 degree; confidence and time behavior exact within one Q16 LSB |
