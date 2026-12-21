@@ -143,7 +143,7 @@ from 1g is <=0.05g, zero at >=0.15g, nearest linear interpolation between
 these limits. It is not a probability or the future innovation-gated
 fusion score. An acceleration of 0.3g horizontally can still produce
 a full norm score and a false pitch of about 16.7 degrees. Norm-preserving
-translation can do likewise. ATT-06 will separately implement optional
+translation can do likewise. ATT-06 separately implements optional
 qualified compensation and innovation-based correction.
 
 ```rust
@@ -252,3 +252,60 @@ fusion or supervision is made in this stage.
 
 All production operations are bounded, integer-only, `no_std`, allocation-free
 and hardware-independent. License: MIT.
+
+## ATT-06 — Complementary fusion primitive
+
+`FusionConfig::default()` uses a 500 ms time constant and disables
+acceleration compensation. Validated time constants range from 100 ms to 5 s.
+Call `UpDirection::predict` first, then `FusionConfig::assess` with that
+direction, the coherent calibrated body sample and the same actual interval.
+The assessment contains the reference (or explicit failure), hint disposition,
+norm and chord-innovation Q16 scores, and their minimum raw score. The
+3°/12° innovation boundaries are the fixed Q40 chord constants in the design.
+No Euler angle or CORDIC computation is performed by fusion.
+
+`assessment.correct(scheduled_score_q16)` caps the caller-scheduled effective
+score by the raw score; raw score below 32768 gives zero correction regardless
+of the schedule. A zero weight returns the predicted Q40 vector unchanged.
+Otherwise the Q40 weight is rounded once as
+`dt_us * effective_score_q16 * 2^24 / (tau_us + dt_us)`. The convex blend
+uses the full signed widened numerator and one nearest, ties-away Q40 shift
+per component, then exact floor-norm normalization. The normalization quotient
+is split into two base-2^20 digits, preserving the remainder, and rounded
+only at the end. This adds no 128-bit divisions to the fusion correction
+path: the existing reference and prediction normalizations are unchanged.
+All bounds fit the admitted domains; no change to physical or numerical
+acceptance thresholds, public Q30 conversion, or gyro propagation.
+
+Hint compensation is experimental and disabled by default. Explicit
+`HintPolicy` selects which caller-qualified provenance is allowed; enabling
+command-model aiding does not make commands measurements. An accepted hint
+must describe acceleration at the IMU (not the axle), exclude gravity,
+match sample timestamp exactly, and declare total vector uncertainty
+<=20,000 ug. The caller must establish that bound independently.
+Subtract once in body coordinates with widened arithmetic; residual components
+are bounded by +/-40,000,000 ug. No implicit lever-arm correction.
+Absent/invalid/stale/unqualified hints fall back to uncompensated scoring
+with explicit status. A selected hint with unavailable specific force or
+unusable residual is not a usable reference and never fabricates a value.
+
+For nonzero declared uncertainty e, norm deviation is increased by e plus
+one ug to cover the physical integer square-root floor. The chord distance
+is increased by ceil(2*e*2^40/floor(norm_ug)) + 17 Q40 LSB: for residual r
+and true gravity vector g, the triangle inequality gives
+|r/|r| - g/|g|| <= 2e/|r|. The 17 LSB allowance covers normalized vector
+quantization and chord floor; the denominator is a lower bound. References
+below 0.25g are unavailable, so no division by zero occurs. An exact hint
+(e=0) follows the base integer predicates. This is a conservative
+heuristic, not a probability or proof of a truthful hint.
+
+ATT-06 is stateless: the caller must enforce exceptional-interval policy,
+initialization, time integrity, continuous 50 ms recovery confirmation,
+500 ms ramp, episode timeout and requalification, and control eligibility
+in the later lifecycle/integration stages. Scheduling zero disables
+correction; it does not authorize gyro-only motion. An arithmetic interval
+admitted by this primitive does not authorize a motor update. The 250 us
+full-estimator target at 416 Hz and 240 MHz is unchanged; target timing and
+cache behavior of the new path must be measured independently before
+closing ATT-06. Reserve CPU/memory/scheduling headroom for the later neural
+supervisor; no neural inference or PID integration is introduced here.

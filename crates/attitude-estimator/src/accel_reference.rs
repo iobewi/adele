@@ -47,7 +47,7 @@ pub enum PitchError {
 /// Public Q30 projection is rounded for consumers and must not be fed back
 /// into internal prediction or future fusion state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct UpDirection([i64; 3]);
+pub struct UpDirection(pub(super) [i64; 3]);
 
 impl UpDirection {
     /// Predict the next up-direction using the corrected body-frame gyro as
@@ -93,7 +93,9 @@ impl UpDirection {
     }
 }
 
-/// One uncompensated accelerometer reference associated with a coherent sample.
+/// One apparent gravity reference associated with a coherent sample.
+/// Direct constructors are uncompensated; ATT-06 may construct a residual
+/// reference after subtracting an explicitly authorized IMU-point hint.
 ///
 /// A score of zero can coexist with a geometric direction: a high norm is
 /// not necessarily a malformed measurement. No correction is authorized here.
@@ -126,11 +128,17 @@ impl AccelReference {
         force: BodySpecificForce,
         sample_time: SampleTime,
     ) -> Result<Self, AccelReferenceError> {
-        let axes = force.ug();
-        // Defensive bound for this uncompensated domain. Three squares <= 1.2e15.
-        if axes.iter().any(|v| {
-            !(-MAX_CORRECTED_SPECIFIC_FORCE_UG..=MAX_CORRECTED_SPECIFIC_FORCE_UG).contains(v)
-        }) {
+        Self::from_axes(force.ug(), sample_time, MAX_CORRECTED_SPECIFIC_FORCE_UG)
+    }
+
+    // Shared with ATT-06 compensated residuals (max 40e6 ug per axis).
+    pub(super) fn from_axes(
+        axes: [i32; 3],
+        sample_time: SampleTime,
+        limit: i32,
+    ) -> Result<Self, AccelReferenceError> {
+        // Three squares <= 4.8e15, even for compensated residuals.
+        if axes.iter().any(|v| !(-limit..=limit).contains(v)) {
             return Err(AccelReferenceError::OutOfCorrectedDomain);
         }
         let squared: u64 = axes
@@ -161,12 +169,13 @@ impl AccelReference {
         self.up
     }
 
-    /// Floor of the uncompensated physical norm, in micro-g.
+    /// Floor of the selected physical reference norm, in micro-g.
     pub const fn norm_ug(self) -> u32 {
         self.norm_ug
     }
 
     /// Norm-only heuristic, 0..=65536, not total fusion confidence.
+    /// A fusion assessment separately charges the hint uncertainty.
     pub const fn norm_score_q16(self) -> u32 {
         self.norm_score_q16
     }
@@ -207,7 +216,7 @@ fn round_shift(value: i64, shift: u32) -> i64 {
 }
 
 // Precondition: validated physical components with norm >= 250,000 ug.
-// The largest magnitude is nonzero and <=20,000,000 <2^25. A common shift
+// The largest magnitude is nonzero and <=40,000,000 <2^26. A common shift
 // makes its magnitude lie in [2^39,2^40), without altering direction.
 // Sum of squares <3*2^80 <2^82; normalization products <2^80.
 // Floor sqrt >= max component magnitude, so the rounded result is <=2^40.
@@ -225,7 +234,10 @@ fn normalize_physical(axes: [i32; 3]) -> UpDirection {
 }
 
 fn norm_score(norm_ug: u32) -> u32 {
-    let deviation = norm_ug.abs_diff(1_000_000);
+    norm_deviation_score(norm_ug.abs_diff(1_000_000))
+}
+
+pub(super) fn norm_deviation_score(deviation: u32) -> u32 {
     if deviation <= FULL_NORM_ERROR_UG {
         NORM_SCORE_FULL_Q16
     } else if deviation >= ZERO_NORM_ERROR_UG {

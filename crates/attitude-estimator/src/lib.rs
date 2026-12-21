@@ -6,13 +6,15 @@
 //! ATT-02 provides representation and mounting. ATT-03 adds known sensor-axis
 //! calibration and initial gyro offset estimation under asserted immobility.
 //! ATT-04 adds an accelerometer-only apparent gravity direction and pitch.
-//! ATT-05 adds pure gyroscope prediction; no fusion, supervision or motor control.
+//! ATT-05 adds pure gyroscope prediction; ATT-06 adds reference scoring and
+//! pure complementary fusion. No lifecycle supervision or motor control.
 //! See the crate README for conventions.
 
 #![doc = include_str!("../README.md")]
 
 mod accel_reference;
 mod calibration;
+mod fusion;
 mod gyro_bias;
 mod integer_math;
 mod prediction;
@@ -35,6 +37,11 @@ pub use gyro_bias::{
     MAX_INTERVAL_DOMAIN_US, MIN_INTERVAL_DOMAIN_US, MIN_OBSERVATION_US, ONE_G_UG,
 };
 
+pub use fusion::{
+    FusionAssessment, FusionConfig, FusionError, FusionUpdate, HintPolicy, HintRejection,
+    HintStatus, DEFAULT_FUSION_TAU_US, FULL_INNOVATION_Q40, MAX_FUSION_TAU_US,
+    MAX_HINT_UNCERTAINTY_UG, MIN_FUSION_TAU_US, MIN_REFERENCE_SCORE_Q16, ZERO_INNOVATION_Q40,
+};
 pub use prediction::PredictionError;
 
 /// Maximum magnitude of each source specific-force component, in micro-g.
