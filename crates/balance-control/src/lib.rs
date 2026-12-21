@@ -1,7 +1,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-//! A bounded, hardware-independent pitch PD control core for Adele.
+//! A bounded, hardware-independent pitch PD control core for self-balancing robots.
 //! Input: mdeg and mdeg/s. Output: signed steps/s.
 //! This crate never enables or drives hardware.
 

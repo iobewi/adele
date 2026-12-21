@@ -11,7 +11,7 @@
 
 1. IMU HAL supplies coherent gyro/accel observations with timing and validity.
 2. Attitude estimator (future ADELE-01) yields a pitch angle and pitch rate.
-3. `adele-control` computes a clamped, signed symmetric wheel-speed command.
+3. `balance-control` computes a clamped, signed symmetric wheel-speed command.
 4. Future independent real-time STEP/DIR generator applies the command.
 5. The existing `rust-tmc2209` library configures and diagnoses the drivers; blocking verified UART transactions must not execute in the balance control critical path.
 
