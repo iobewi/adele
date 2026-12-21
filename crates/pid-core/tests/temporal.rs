@@ -47,7 +47,10 @@ fn equivalent_partitions_and_rejection_keep_fractional_state() {
             split.step(step(error, 2404)).unwrap();
             let saved = split.clone();
             assert_eq!(split.step(step(200, 0)), Err(PidError::InvalidInterval));
-            assert_eq!(split.step(step(200, 100_001)), Err(PidError::InvalidInterval));
+            assert_eq!(
+                split.step(step(200, 100_001)),
+                Err(PidError::InvalidInterval)
+            );
             assert_eq!(split, saved);
             split.step(step(error, 7596)).unwrap();
         }
