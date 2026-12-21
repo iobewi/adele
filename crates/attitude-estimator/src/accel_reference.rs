@@ -6,6 +6,7 @@
 //! norm-only heuristic for later fusion. UpDirection also exposes pure ATT-05
 //! numerical propagation independently of reference construction.
 
+use crate::integer_math::{sqrt_floor_q40, sqrt_floor_u64};
 use crate::{
     BodySample, BodySpecificForce, Corrected, SampleTime, MAX_CORRECTED_SPECIFIC_FORCE_UG,
 };
@@ -82,7 +83,7 @@ impl UpDirection {
     /// Inverted attitudes may have zero pitch; check the hemisphere separately.
     pub fn pitch_mdeg(self) -> Result<i32, PitchError> {
         let [x, y, z] = self.0;
-        let lateral = sqrt_floor(square(y) + square(z), 64) as i64;
+        let lateral = sqrt_floor_q40(square(y) + square(z)) as i64;
         if lateral < SINGULAR_LATERAL_Q40 {
             return Err(PitchError::NearSingularity);
         }
@@ -139,7 +140,7 @@ impl AccelReference {
                 (v * v) as u64
             })
             .sum();
-        let norm_ug = sqrt_floor(u128::from(squared), 32) as u32;
+        let norm_ug = sqrt_floor_u64(squared) as u32;
         if norm_ug < MIN_REFERENCE_NORM_UG {
             return Err(AccelReferenceError::NormTooSmall);
         }
@@ -173,26 +174,6 @@ impl AccelReference {
     pub fn pitch_mdeg(self) -> Result<i32, PitchError> {
         self.up.pitch_mdeg()
     }
-}
-
-// Fixed count restoring square root. 32 steps for a u64 domain, 64 for u128.
-// The largest starting bit is 2^126; root+bit is bounded by the algorithm
-// (root < 2^127 during the first shift), so no u128 overflow is possible.
-pub(super) fn sqrt_floor(value: u128, steps: u32) -> u128 {
-    let mut remainder = value;
-    let mut root = 0_u128;
-    let mut bit = 1_u128 << (2 * (steps - 1));
-    for _ in 0..steps {
-        let trial = root + bit;
-        if remainder >= trial {
-            remainder -= trial;
-            root = (root >> 1) + bit;
-        } else {
-            root >>= 1;
-        }
-        bit >>= 2;
-    }
-    root
 }
 
 pub(super) fn square(value: i64) -> u128 {
@@ -237,7 +218,7 @@ fn normalize_physical(axes: [i32; 3]) -> UpDirection {
         .fold(0, u32::max);
     let shift = 39 - (31 - max.leading_zeros());
     let scaled = axes.map(|axis| i64::from(axis) << shift);
-    let norm = sqrt_floor(scaled.iter().map(|&axis| square(axis)).sum(), 64);
+    let norm = sqrt_floor_q40(scaled.iter().map(|&axis| square(axis)).sum());
     UpDirection(
         scaled.map(|axis| div_round(i128::from(axis) * i128::from(Q40_ONE), norm as i128) as i64),
     )
@@ -360,7 +341,7 @@ mod tests {
     fn singularity_uses_strict_integer_threshold() {
         let threshold = 95_828_752_579_i64;
         for lateral in [threshold - 1, threshold, threshold + 1] {
-            let x = sqrt_floor(square(Q40_ONE) - square(lateral), 64) as i64;
+            let x = sqrt_floor_q40(square(Q40_ONE) - square(lateral)) as i64;
             for sign in [-1, 1] {
                 for (y, z) in [(lateral, 0), (0, lateral)] {
                     let result = UpDirection([sign * x, y, z]).pitch_mdeg();
@@ -372,8 +353,15 @@ mod tests {
 
     #[test]
     fn sqrt_floor_exact_brackets_and_integer_limits() {
-        for steps in [32, 64] {
-            let max_root = (1_u128 << steps) - 1;
+        for bits in [32, 42] {
+            let max_root = (1_u128 << bits) - 1;
+            let sqrt = |value| {
+                if bits == 32 {
+                    u128::from(sqrt_floor_u64(value as u64))
+                } else {
+                    u128::from(sqrt_floor_q40(value))
+                }
+            };
             for k in [
                 0,
                 1,
@@ -382,24 +370,20 @@ mod tests {
                 10,
                 250_000,
                 1_000_000,
-                1_u128 << (steps - 1),
+                1_u128 << (bits - 1),
                 max_root,
             ] {
                 let squared = k * k;
                 for value in [squared.saturating_sub(1), squared, squared + 1] {
-                    let root = sqrt_floor(value, steps);
+                    let root = sqrt(value);
                     assert!(root * root <= value);
                     if root < max_root {
                         assert!((root + 1) * (root + 1) > value);
                     }
                 }
             }
-            let max = if steps == 32 {
-                u128::from(u64::MAX)
-            } else {
-                u128::MAX
-            };
-            assert_eq!(sqrt_floor(max, steps), max_root);
+            let max = (1_u128 << (2 * bits)) - 1;
+            assert_eq!(sqrt(max), max_root);
         }
     }
 

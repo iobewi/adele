@@ -4,7 +4,8 @@
 //! admitted interval and the current corrected body-frame gyro (zero-order
 //! hold over the preceding interval).
 
-use crate::accel_reference::{div_round, sqrt_floor, square, Q40_ONE};
+use crate::accel_reference::{div_round, square, Q40_ONE};
+use crate::integer_math::{round_series_term, sqrt_floor_q40};
 use crate::{
     BodyAngularVelocity, Corrected, MAX_CORRECTED_ANGULAR_RATE_NORM_MDEG_S, MAX_INTERVAL_DOMAIN_US,
     MIN_INTERVAL_DOMAIN_US,
@@ -92,8 +93,7 @@ fn exponential_step(up: [i64; 3], d: [i64; 3]) -> [i64; 3] {
             d[0] * v[2] - d[2] * v[0],
             d[1] * v[0] - d[0] * v[1],
         ];
-        let denominator = i128::from(Q40_ONE) * k;
-        term = cross.map(|axis| div_round(axis, denominator) as i64);
+        term = cross.map(|axis| round_series_term(axis, k));
         // Sum of term norms <= exp(0.35)*2^40 plus rounding margin
         // <1.42*2^40, far within i64; neither term nor sum uses Q30.
         for axis in 0..3 {
@@ -110,7 +110,7 @@ fn normalize_predicted(p: [i64; 3]) -> Result<[i64; 3], PredictionError> {
         return Err(PredictionError::InvalidDirection);
     }
     // Components are already scaled in Q40; squared sum <2^83.
-    let norm = sqrt_floor(p.iter().map(|&axis| square(axis)).sum(), 64);
+    let norm = sqrt_floor_q40(p.iter().map(|&axis| square(axis)).sum());
     if norm == 0 {
         return Err(PredictionError::InvalidDirection);
     }
@@ -233,6 +233,16 @@ mod tests {
             up = actual;
         }
         assert!(worst_norm_lsb <= 8.0);
+    }
+
+    #[test]
+    fn defensive_input_norm_boundary_remains_eight_lsb() {
+        let gyro = input([0; 3]);
+        assert!(predict_q40([Q40_ONE - 8, 0, 0], gyro, 500).is_ok());
+        assert_eq!(
+            predict_q40([Q40_ONE - 9, 0, 0], gyro, 500),
+            Err(PredictionError::InvalidDirection)
+        );
     }
 
     #[test]

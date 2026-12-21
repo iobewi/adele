@@ -14,6 +14,7 @@
 mod accel_reference;
 mod calibration;
 mod gyro_bias;
+mod integer_math;
 mod prediction;
 
 pub use accel_reference::{

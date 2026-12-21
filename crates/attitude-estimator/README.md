@@ -120,9 +120,8 @@ norm can yield a geometric direction with zero norm score, never
 authorization for correction or motor operation.
 
 For a nonzero admitted vector, a common power-of-two scale lifts the
-largest component into [2^39, 2^40). A bounded restoring integer square
-root (32 iterations for the physical norm, 64 for the scaled norm) and
-nearest signed division produce a unit Q40 vector. The norm in ug is
+largest component into [2^39, 2^40). An exact floor integer square root
+and nearest signed division produce a unit Q40 vector. The norm in ug is
 rounded down separately. The public Q30 vector is a rounded projection
 only, never an internal estimator state.
 
@@ -219,6 +218,37 @@ high-rate and slow-rate trajectories, and exact Q40 arithmetic.
 The provisional entire-estimator target of 250 us on ESP32-S3 is not
 qualified by host tests or embedded compilation; actual target measurement
 remains required.
+
+## Exact arithmetic optimization (ATT-05-OPT)
+
+The numerical contract of ATT-04/05 is unchanged. The physical norm uses
+`u64::isqrt` (floor). For wide squared Q40 norms below 2^84 (all admitted
+callers below 2^83) the exact floor is recovered from a narrow integer
+square root and one narrow residual quotient. For N>u64::MAX, write
+N=a*2^20+b, r=floor(sqrt(a)), base=r*2^10. The residual N-base^2
+fits u64; the actual floor root is base+m, 0<=m<1024. The quotient
+q=floor(residual/(2*base)) is m or m+1, since base>=2^32 and
+(m+1)^2<=2^20<2*base. Compare q^2 to residual-2*base*q and decrement
+the candidate once if needed. No wide restoring loop or wide division is
+required; the result is the same floor as the previous algorithm.
+The small case N<=u64::MAX uses the narrow square root directly.
+
+Each of the 15 series term divisions by k*2^40 (k=1..5) uses the identity
+floor((abs(n)+k*2^39)/(k*2^40)) =
+floor(floor((abs(n)+k*2^39)/2^40)/k), then restores the sign.
+The one unsigned shift and narrow division preserve ties-away rounding
+without an intervening rounding step. The three angular-increment and
+three prediction-normalization wide divisions are unchanged; so are
+the reference-normalization divisions.
+
+Both optimized primitives are tested bit for bit against the former
+restoring/division implementation on host, including boundaries, ties,
+wide inputs and random values. This is a numerical-equivalence claim,
+not a measured target-speed or worst-case execution-time guarantee.
+CPU frequency, flash/cache behavior, IRAM placement and the 250 us
+budget for the completed estimator require separate firmware/target
+qualification. No change to public types, validity gates, thresholds,
+fusion or supervision is made in this stage.
 
 All production operations are bounded, integer-only, `no_std`, allocation-free
 and hardware-independent. License: MIT.
