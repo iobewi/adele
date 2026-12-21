@@ -189,9 +189,8 @@ fn explicitly_unavailable_or_low_norm_measurements_are_rejected() {
 
 #[test]
 fn calibrated_mounted_force_and_large_corrected_domain() {
-    let calibration = Calibration::IDENTITY.with_accel(
-        AccelCalibration::new([-500_000, 500_000, -500_000], [1_100_000; 3]).unwrap(),
-    );
+    let calibration = Calibration::IDENTITY
+        .with_accel(AccelCalibration::new([-500_000, 500_000, -500_000], [1_100_000; 3]).unwrap());
     let mounting = Mounting::new([SignedAxis::PosY, SignedAxis::NegX, SignedAxis::PosZ]).unwrap();
     let body =
         calibration.correct_and_mount(&sample([16_000_000, -16_000_000, 16_000_000]), mounting);
@@ -202,12 +201,7 @@ fn calibrated_mounted_force_and_large_corrected_domain() {
     assert_eq!(r.norm_score_q16(), 0);
     let q = r.up().q30().map(|v| f64::from(v) / Q30);
     let true_up = expected.map(|v| v / norm(expected));
-    assert!(
-        norm(cross(q, true_up))
-            .atan2(dot(q, true_up))
-            .to_degrees()
-            <= 0.002
-    );
+    assert!(norm(cross(q, true_up)).atan2(dot(q, true_up)).to_degrees() <= 0.002);
 }
 
 #[test]

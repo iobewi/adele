@@ -222,9 +222,9 @@ fn normalize_physical(axes: [i32; 3]) -> UpDirection {
     let shift = 39 - (31 - max.leading_zeros());
     let scaled = axes.map(|axis| i64::from(axis) << shift);
     let norm = sqrt_floor(scaled.iter().map(|&axis| square(axis)).sum(), 64);
-    UpDirection(scaled.map(|axis| {
-        div_round(i128::from(axis) * i128::from(Q40_ONE), norm as i128) as i64
-    }))
+    UpDirection(
+        scaled.map(|axis| div_round(i128::from(axis) * i128::from(Q40_ONE), norm as i128) as i64),
+    )
 }
 
 fn norm_score(norm_ug: u32) -> u32 {
@@ -245,9 +245,8 @@ fn norm_score(norm_ug: u32) -> u32 {
 // round(atan(2^-k) * 180/pi * 1e6), k=0..23. Source-independent
 // mathematical constants; no runtime floating point.
 const ATAN_MICRODEG: [i64; 24] = [
-    45_000_000, 26_565_051, 14_036_243, 7_125_016, 3_576_334, 1_789_911, 895_174, 447_614,
-    223_811, 111_906, 55_953, 27_976, 13_988, 6_994, 3_497, 1_749, 874, 437, 219, 109, 55, 27,
-    14, 7,
+    45_000_000, 26_565_051, 14_036_243, 7_125_016, 3_576_334, 1_789_911, 895_174, 447_614, 223_811,
+    111_906, 55_953, 27_976, 13_988, 6_994, 3_497, 1_749, 874, 437, 219, 109, 55, 27, 14, 7,
 ];
 
 // Vectoring for x>0. Inputs are Q40 and the CORDIC gain is <1.647.
