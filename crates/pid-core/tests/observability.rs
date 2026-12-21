@@ -38,7 +38,10 @@ fn snapshot_is_coherent_and_footprint_is_bounded() {
     assert_eq!(snap.gains, initial);
     assert_eq!(snap.sample, input);
     assert_eq!(snap.effective_limits, effective);
-    assert_eq!(snap.unsaturated, i128::from(snap.p) + i128::from(snap.i) + snap.d);
+    assert_eq!(
+        snap.unsaturated,
+        i128::from(snap.p) + i128::from(snap.i) + snap.d
+    );
     assert_eq!(snap.output, 5);
     assert!(snap.saturated);
     assert!(snap.anti_windup_active);
