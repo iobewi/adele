@@ -223,7 +223,12 @@ impl Pid {
         sample: Sample,
         effective_limits: Limits,
     ) -> Result<Snapshot, PidError> {
-        self.transition(gains, sample, effective_limits, TransitionPolicy::PreserveIntegral)
+        self.transition(
+            gains,
+            sample,
+            effective_limits,
+            TransitionPolicy::PreserveIntegral,
+        )
     }
 
     /// Explicit, manual unsaturated-output tracking. Never use this entry point
@@ -234,7 +239,12 @@ impl Pid {
         sample: Sample,
         effective_limits: Limits,
     ) -> Result<Snapshot, PidError> {
-        self.transition(gains, sample, effective_limits, TransitionPolicy::TrackUnsaturated)
+        self.transition(
+            gains,
+            sample,
+            effective_limits,
+            TransitionPolicy::TrackUnsaturated,
+        )
     }
 
     fn transition(
