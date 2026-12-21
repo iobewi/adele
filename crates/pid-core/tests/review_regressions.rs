@@ -167,3 +167,38 @@ fn transitions_report_immediately_preceding_gain_triple() {
     assert_eq!(pid.config().gains, third);
     assert_eq!(pid.last_snapshot(), Some(&changed));
 }
+
+#[test]
+fn transition_reports_active_gains_before_first_step_and_after_reset() {
+    // M30c: the previous gains must come from the active configuration,
+    // even when there is no previously accepted sample or snapshot.
+    let first = gains(Gain::new(1, 2), Gain::new(3, 4), Gain::new(5, 6));
+    let second = gains(Gain::new(7, 8), Gain::new(9, 10), Gain::new(11, 12));
+    let third = gains(Gain::new(13, 14), Gain::new(15, 16), Gain::new(17, 18));
+    let input = sample(10, 1);
+
+    for track in [false, true] {
+        let mut pid = regulator(first, OUTPUT);
+        assert_eq!(pid.last_snapshot(), None);
+        let change = if track {
+            pid.update_gains_bumpless(second, input, OUTPUT)
+        } else {
+            pid.update_gains(second, input, OUTPUT)
+        }
+        .unwrap();
+        assert_eq!(change.transition.unwrap().previous_gains, first);
+        assert_eq!(change.gains, second);
+
+        pid.reset();
+        assert_eq!(pid.last_snapshot(), None);
+        assert_eq!(pid.config().gains, second);
+        let change = if track {
+            pid.update_gains_bumpless(third, input, OUTPUT)
+        } else {
+            pid.update_gains(third, input, OUTPUT)
+        }
+        .unwrap();
+        assert_eq!(change.transition.unwrap().previous_gains, second);
+        assert_eq!(change.gains, third);
+    }
+}
