@@ -5,12 +5,18 @@
 //!
 //! ATT-02 provides representation and mounting. ATT-03 adds known sensor-axis
 //! calibration and initial gyro offset estimation under asserted immobility.
-//! No prediction, fusion, attitude estimate or motor control is provided.
+//! ATT-04 adds an accelerometer-only apparent gravity direction and pitch.
+//! No prediction, fused attitude estimate or motor control is provided.
 //! See the crate README for conventions.
 
+mod accel_reference;
 mod calibration;
 mod gyro_bias;
 
+pub use accel_reference::{
+    AccelReference, AccelReferenceError, PitchError, UpDirection, FULL_NORM_ERROR_UG,
+    MIN_REFERENCE_NORM_UG, NORM_SCORE_FULL_Q16, ZERO_NORM_ERROR_UG,
+};
 pub use calibration::{
     AccelCalibration, BodyAngularVelocity, BodySample, BodySpecificForce, Calibration,
     CalibrationError, Corrected, CorrectedAngularVelocity, CorrectedSensorSample,

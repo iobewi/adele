@@ -2,8 +2,9 @@
 
 Hardware-independent integer inertial measurement and reduced-attitude building
 blocks. ATT-02 implements sample representation and mounting; ATT-03 adds known
-calibration and initial gyro offset estimation. No attitude estimate,
-prediction, fusion or validity for motor operation is provided yet. See
+calibration and initial gyro offset estimation. ATT-04 adds an uncompensated
+accelerometer-only apparent up direction and pitch. No fused attitude
+estimate, prediction, fusion or validity for motor operation is provided yet. See
 [ATT design](../../docs/attitude-design.md).
 
 - Source specific force: three signed micro-g components, each within +/-16g.
@@ -106,6 +107,57 @@ or offset; one static pose cannot characterise accelerometer bias;
 temperature effects and bias drift persist after calibration; this
 calibration does not qualify a drift budget for future gyro-only operation.
 There is no bias adaptation during motion.
+
+## Apparent accelerometer reference (ATT-04)
+
+`AccelReference::from_sample(&body_sample)` consumes the **corrected
+body-frame** specific force. It is not a fused attitude and does not
+use the gyro or the optional acceleration aid. All source-unavailable
+statuses and corrected-domain errors are distinguished. Norm below
+250,000 ug (including zero) rejects the reference entirely; a higher
+norm can yield a geometric direction with zero norm score, never
+authorization for correction or motor operation.
+
+For a nonzero admitted vector, a common power-of-two scale lifts the
+largest component into [2^39, 2^40). A bounded restoring integer square
+root (32 iterations for the physical norm, 64 for the scaled norm) and
+nearest signed division produce a unit Q40 vector. The norm in ug is
+rounded down separately. The public Q30 vector is a rounded projection
+only, never an internal estimator state.
+
+Pitch follows the documented positive nose-down convention:
+`atan2(-u_x, sqrt(u_y*u_y + u_z*u_z))`, output mdeg. The implementation uses
+24 CORDIC vectoring iterations with microdegree constants, nearest signed
+shifts, and nearest mdeg rounding. Pitch is unavailable when the lateral
+norm is below sin(5 degrees) in Q40; the unit vector remains available.
+A separate upper-hemisphere flag reports u_z > 0, not control validity.
+For example, an inverted robot can have zero pitch.
+
+`norm_score_q16()` returns a norm-only score: 65536 when the norm error
+from 1g is <=0.05g, zero at >=0.15g, nearest linear interpolation between
+these limits. It is not a probability or the future innovation-gated
+fusion score. An acceleration of 0.3g horizontally can still produce
+a full norm score and a false pitch of about 16.7 degrees. Norm-preserving
+translation can do likewise. ATT-06 will separately implement optional
+qualified compensation and innovation-based correction.
+
+```rust
+use attitude_estimator::{AccelReference, Calibration, Mounting};
+// sample is a coherent caller-supplied InertialSample.
+let body = Calibration::IDENTITY.correct_and_mount(&sample, Mounting::IDENTITY);
+if let Ok(reference) = AccelReference::from_sample(&body) {
+    let apparent_up_q30 = reference.up().q30();
+    let apparent_pitch_mdeg = reference.pitch_mdeg();
+    let norm_score = reference.norm_score_q16();
+    // These describe apparent gravity only, never permission to drive.
+    let _ = (apparent_up_q30, apparent_pitch_mdeg, norm_score);
+}
+```
+
+All intermediate magnitudes are bounded: physical square sum <=1.2e15;
+scaled Q40 square sum <3*2^80; normalization numerator <2^80.
+CORDIC gain <1.647; all vectoring intermediates fit i64. No target execution
+time or physical attitude accuracy is claimed in ATT-04.
 
 All production operations are bounded, integer-only, `no_std`, allocation-free
 and hardware-independent. License: MIT.

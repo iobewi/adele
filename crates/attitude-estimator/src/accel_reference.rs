@@ -1,0 +1,337 @@
+//! ATT-04 apparent gravity reference from calibrated body-frame specific force.
+//!
+//! Specific force is not a direct measurement of gravity during translation.
+//! This module does not apply an acceleration aid, compute innovation, propagate
+//! attitude or authorize control. It returns a geometric reference and a
+//! norm-only heuristic for later fusion.
+
+use crate::{
+    BodySample, BodySpecificForce, Corrected, SampleTime, MAX_CORRECTED_SPECIFIC_FORCE_UG,
+};
+
+const Q40_ONE: i64 = 1_i64 << 40;
+const Q40_TO_Q30_SHIFT: u32 = 10;
+const SINGULAR_LATERAL_Q40: i64 = 95_828_752_579; // round(sin(5 deg) * 2^40)
+
+/// Reference norm below this threshold is unavailable, including zero.
+pub const MIN_REFERENCE_NORM_UG: u32 = 250_000;
+/// Full norm score for |norm - 1g| <= 0.05g.
+pub const FULL_NORM_ERROR_UG: u32 = 50_000;
+/// Zero norm score for |norm - 1g| >= 0.15g.
+pub const ZERO_NORM_ERROR_UG: u32 = 150_000;
+/// Inclusive full-scale Q16 score, not a probability.
+pub const NORM_SCORE_FULL_Q16: u32 = 65_536;
+
+/// No usable geometric accelerometer reference.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AccelReferenceError {
+    Missing,
+    Saturated,
+    Invalid,
+    OutOfCorrectedDomain,
+    NormTooSmall,
+}
+
+/// Pitch extraction is unavailable near the body X axis.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PitchError {
+    NearSingularity,
+}
+
+/// Unit up-direction in body coordinates, internally signed Q40.
+///
+/// A reference derived from accelerometer specific force can be physically
+/// wrong under linear acceleration; it is not an authoritative attitude.
+/// Public Q30 projection is rounded for consumers and must not be fed back
+/// into future internal prediction/fusion state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UpDirection([i64; 3]);
+
+impl UpDirection {
+    /// Public signed Q30 projection, components within +/-2^30.
+    pub fn q30(self) -> [i32; 3] {
+        self.0
+            .map(|axis| round_shift(axis, Q40_TO_Q30_SHIFT) as i32)
+    }
+
+    /// Geometric upper hemisphere only, not a robot arming condition.
+    pub const fn upright_hemisphere(self) -> bool {
+        self.0[2] > 0
+    }
+
+    /// Body pitch in millidegrees, positive nose down around +Y.
+    ///
+    /// atan2(-u_x, sqrt(u_y^2+u_z^2)), in [-90,000, 90,000].
+    /// Near +/-90 degrees pitch is unavailable, while the vector is retained.
+    /// Inverted attitudes may have zero pitch; check the hemisphere separately.
+    pub fn pitch_mdeg(self) -> Result<i32, PitchError> {
+        let [x, y, z] = self.0;
+        let lateral = sqrt_floor(square(y) + square(z), 64) as i64;
+        if lateral < SINGULAR_LATERAL_Q40 {
+            return Err(PitchError::NearSingularity);
+        }
+        let microdegrees = cordic_atan2_nonnegative_x(-x, lateral);
+        // Nearest mdeg, ties away from zero. CORDIC result fits i32.
+        Ok(div_round(i128::from(microdegrees), 1_000) as i32)
+    }
+}
+
+/// One uncompensated accelerometer reference associated with a coherent sample.
+///
+/// A score of zero can coexist with a geometric direction: a high norm is
+/// not necessarily a malformed measurement. No correction is authorized here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AccelReference {
+    sample_time: SampleTime,
+    up: UpDirection,
+    norm_ug: u32,
+    norm_score_q16: u32,
+}
+
+impl AccelReference {
+    /// Extract calibrated, mounted specific force. Other sources are ignored:
+    /// the attached acceleration aid is deliberately not applied in ATT-04.
+    pub fn from_sample(sample: &BodySample) -> Result<Self, AccelReferenceError> {
+        let force = match sample.specific_force {
+            Corrected::Available(force) => force,
+            Corrected::Missing => return Err(AccelReferenceError::Missing),
+            Corrected::Saturated => return Err(AccelReferenceError::Saturated),
+            Corrected::Invalid => return Err(AccelReferenceError::Invalid),
+            Corrected::OutOfCorrectedDomain => {
+                return Err(AccelReferenceError::OutOfCorrectedDomain);
+            }
+        };
+        Self::from_force(force, sample.sample_time)
+    }
+
+    /// Construct a reference from validated body-frame specific force.
+    pub fn from_force(
+        force: BodySpecificForce,
+        sample_time: SampleTime,
+    ) -> Result<Self, AccelReferenceError> {
+        let axes = force.ug();
+        // Defensive bound for this uncompensated domain. Three squares <= 1.2e15.
+        if axes.iter().any(|v| {
+            !(-MAX_CORRECTED_SPECIFIC_FORCE_UG..=MAX_CORRECTED_SPECIFIC_FORCE_UG).contains(v)
+        }) {
+            return Err(AccelReferenceError::OutOfCorrectedDomain);
+        }
+        let squared: u64 = axes
+            .iter()
+            .map(|&v| {
+                let v = i64::from(v);
+                (v * v) as u64
+            })
+            .sum();
+        let norm_ug = sqrt_floor(u128::from(squared), 32) as u32;
+        if norm_ug < MIN_REFERENCE_NORM_UG {
+            return Err(AccelReferenceError::NormTooSmall);
+        }
+
+        Ok(Self {
+            sample_time,
+            up: normalize_physical(axes),
+            norm_ug,
+            norm_score_q16: norm_score(norm_ug),
+        })
+    }
+
+    pub const fn sample_time(self) -> SampleTime {
+        self.sample_time
+    }
+
+    pub const fn up(self) -> UpDirection {
+        self.up
+    }
+
+    /// Floor of the uncompensated physical norm, in micro-g.
+    pub const fn norm_ug(self) -> u32 {
+        self.norm_ug
+    }
+
+    /// Norm-only heuristic, 0..=65536, not total fusion confidence.
+    pub const fn norm_score_q16(self) -> u32 {
+        self.norm_score_q16
+    }
+
+    pub fn pitch_mdeg(self) -> Result<i32, PitchError> {
+        self.up.pitch_mdeg()
+    }
+}
+
+// Fixed count restoring square root. 32 steps for a u64 domain, 64 for u128.
+// The largest starting bit is 2^126; root+bit is bounded by the algorithm
+// (root < 2^127 during the first shift), so no u128 overflow is possible.
+fn sqrt_floor(value: u128, steps: u32) -> u128 {
+    let mut remainder = value;
+    let mut root = 0_u128;
+    let mut bit = 1_u128 << (2 * (steps - 1));
+    for _ in 0..steps {
+        let trial = root + bit;
+        if remainder >= trial {
+            remainder -= trial;
+            root = (root >> 1) + bit;
+        } else {
+            root >>= 1;
+        }
+        bit >>= 2;
+    }
+    root
+}
+
+fn square(value: i64) -> u128 {
+    let magnitude = u128::from(value.unsigned_abs());
+    magnitude * magnitude
+}
+
+// Denominator is positive and all products are bounded by <2^82 here.
+fn div_round(numerator: i128, denominator: i128) -> i128 {
+    let quotient = numerator / denominator;
+    let remainder = numerator % denominator;
+    if remainder.unsigned_abs() * 2 >= denominator as u128 {
+        quotient + if numerator < 0 { -1 } else { 1 }
+    } else {
+        quotient
+    }
+}
+
+// Nearest signed shift with ties away from zero; called only for shifts 0..24,
+// and magnitudes <2^42.
+fn round_shift(value: i64, shift: u32) -> i64 {
+    if shift == 0 {
+        return value;
+    }
+    let magnitude = (value.unsigned_abs() + (1_u64 << (shift - 1))) >> shift;
+    if value < 0 {
+        -(magnitude as i64)
+    } else {
+        magnitude as i64
+    }
+}
+
+// Precondition: validated physical components with norm >= 250,000 ug.
+// The largest magnitude is nonzero and <=20,000,000 <2^25. A common shift
+// makes its magnitude lie in [2^39,2^40), without altering direction.
+// Sum of squares <3*2^80 <2^82; normalization products <2^80.
+// Floor sqrt >= max component magnitude, so the rounded result is <=2^40.
+fn normalize_physical(axes: [i32; 3]) -> UpDirection {
+    let max = axes
+        .iter()
+        .map(|axis| axis.unsigned_abs())
+        .fold(0, u32::max);
+    let shift = 39 - (31 - max.leading_zeros());
+    let scaled = axes.map(|axis| i64::from(axis) << shift);
+    let norm = sqrt_floor(scaled.iter().map(|&axis| square(axis)).sum(), 64);
+    UpDirection(scaled.map(|axis| {
+        div_round(i128::from(axis) * i128::from(Q40_ONE), norm as i128) as i64
+    }))
+}
+
+fn norm_score(norm_ug: u32) -> u32 {
+    let deviation = norm_ug.abs_diff(1_000_000);
+    if deviation <= FULL_NORM_ERROR_UG {
+        NORM_SCORE_FULL_Q16
+    } else if deviation >= ZERO_NORM_ERROR_UG {
+        0
+    } else {
+        let width = ZERO_NORM_ERROR_UG - FULL_NORM_ERROR_UG;
+        let remaining = ZERO_NORM_ERROR_UG - deviation;
+        // Product <= 100,000*65,536 < 2^33.
+        ((u64::from(remaining) * u64::from(NORM_SCORE_FULL_Q16) + u64::from(width / 2))
+            / u64::from(width)) as u32
+    }
+}
+
+// round(atan(2^-k) * 180/pi * 1e6), k=0..23. Source-independent
+// mathematical constants; no runtime floating point.
+const ATAN_MICRODEG: [i64; 24] = [
+    45_000_000, 26_565_051, 14_036_243, 7_125_016, 3_576_334, 1_789_911, 895_174, 447_614,
+    223_811, 111_906, 55_953, 27_976, 13_988, 6_994, 3_497, 1_749, 874, 437, 219, 109, 55, 27,
+    14, 7,
+];
+
+// Vectoring for x>0. Inputs are Q40 and the CORDIC gain is <1.647.
+// Intermediates are well within i64. Special y=0 case leaves the accumulated
+// angle unchanged; otherwise always execute 24 bounded iterations.
+fn cordic_atan2_nonnegative_x(mut y: i64, mut x: i64) -> i64 {
+    let mut angle = 0;
+    for (shift, step_angle) in ATAN_MICRODEG.into_iter().enumerate() {
+        let dx = round_shift(y, shift as u32);
+        let dy = round_shift(x, shift as u32);
+        if y > 0 {
+            x += dx;
+            y -= dy;
+            angle += step_angle;
+        } else if y < 0 {
+            x -= dx;
+            y += dy;
+            angle -= step_angle;
+        }
+    }
+    angle
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sqrt_floor_exact_brackets_and_integer_limits() {
+        for steps in [32, 64] {
+            let max_root = (1_u128 << steps) - 1;
+            for k in [
+                0,
+                1,
+                2,
+                3,
+                10,
+                250_000,
+                1_000_000,
+                1_u128 << (steps - 1),
+                max_root,
+            ] {
+                let squared = k * k;
+                for value in [squared.saturating_sub(1), squared, squared + 1] {
+                    let root = sqrt_floor(value, steps);
+                    assert!(root * root <= value);
+                    if root < max_root {
+                        assert!((root + 1) * (root + 1) > value);
+                    }
+                }
+            }
+            let max = if steps == 32 {
+                u128::from(u64::MAX)
+            } else {
+                u128::MAX
+            };
+            assert_eq!(sqrt_floor(max, steps), max_root);
+        }
+    }
+
+    #[test]
+    fn internal_q40_norm_error_no_more_than_eight_lsb() {
+        let unit = Q40_ONE as u128;
+        for a in [
+            -16_000_000,
+            -1_000_000,
+            -250_000,
+            0,
+            250_000,
+            1_000_000,
+            16_000_000,
+        ] {
+            for b in [-16_000_000, -250_000, 0, 250_000, 16_000_000] {
+                for c in [-16_000_000, -250_000, 0, 250_000, 16_000_000] {
+                    if [a, b, c] == [0; 3] {
+                        continue;
+                    }
+                    let u = normalize_physical([a, b, c]);
+                    let sum: u128 = u.0.iter().map(|&v| square(v)).sum();
+                    assert!(sum >= (unit - 8) * (unit - 8));
+                    assert!(sum <= (unit + 8) * (unit + 8));
+                    assert!(u.0.iter().all(|v| v.unsigned_abs() <= Q40_ONE as u64));
+                }
+            }
+        }
+    }
+}
