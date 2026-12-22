@@ -7,3 +7,4 @@ description = "Hardware-independent balance control and supervision"
 
 [dependencies]
 pid-core = { path = "../pid-core", version = "0.1.0" }
+attitude-estimator = { path = "../attitude-estimator", version = "0.1.0" }
