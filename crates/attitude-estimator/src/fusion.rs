@@ -401,4 +401,84 @@ mod tests {
         }
         assert_eq!(normalize_blend([0; 3]), Err(FusionError::InvalidDirection));
     }
+
+    // Build through the public calibration/mounting path. The Q40 assertions
+    // below deliberately inspect the internal state: a Q30 or angle tolerance
+    // would hide exactly the one-LSB regressions found in ATT-06 review.
+    fn regression_sample(force: [i32; 3], rate: [i32; 3]) -> BodySample {
+        use crate::{
+            AngularVelocity, Calibration, InertialSample, Measurement, Mounting, SampleTime,
+            SpecificForce,
+        };
+
+        Calibration::IDENTITY.correct_and_mount(
+            &InertialSample {
+                sample_time: SampleTime::from_us(2404),
+                specific_force: Measurement::Available(SpecificForce::from_ug(force).unwrap()),
+                angular_velocity: Measurement::Available(
+                    AngularVelocity::from_mdeg_s(rate).unwrap(),
+                ),
+                acceleration_aid: AccelerationAid::Absent,
+            },
+            Mounting::IDENTITY,
+        )
+    }
+
+    #[test]
+    fn convex_blend_rounding_is_bit_exact_in_both_signs() {
+        // Independent fixture: Python arbitrary-precision integers, isqrt,
+        // nearest signed quotient (ties away). The widened convex numerator
+        // is rounded once, then normalized by a separate exact quotient.
+        // Truncating the blend changes the Y component by one Q40 LSB.
+        for sign in [1, -1] {
+            let initial = regression_sample([12_000, -15_000, 1_000_000].map(|v| sign * v), [0; 3]);
+            let p = AccelReference::from_sample(&initial)
+                .unwrap()
+                .up()
+                .predict(initial.angular_velocity, 2404)
+                .unwrap();
+            assert_eq!(
+                p.0,
+                [13_191_705_888, -16_489_632_360, 1_099_308_824_005].map(|v| i64::from(sign) * v)
+            );
+            let sample = regression_sample([20_000, 10_000, 1_000_000].map(|v| sign * v), [0; 3]);
+            let a = FusionConfig::default().assess(p, &sample, 2404).unwrap();
+            assert_eq!(a.raw_score_q16(), NORM_SCORE_FULL_Q16);
+            let result = a.correct(NORM_SCORE_FULL_Q16).unwrap();
+            assert_eq!(result.weight_q40, 5_261_156_267);
+            assert_eq!(
+                result.up.0,
+                [13_233_802_188, -16_358_157_982, 1_099_310_282_297].map(|v| i64::from(sign) * v)
+            );
+        }
+    }
+
+    #[test]
+    fn zero_weight_preserves_non_idempotent_prediction_bit_for_bit() {
+        // Exact Q40 fixture from an admitted mixed-axis gyro prediction.
+        // Its norm is already within contract, but normalizing it again
+        // changes Z from 1_097_559_962_727 to 1_097_559_962_728.
+        let initial = regression_sample([21_831, -59_293, 1_000_000], [94_757, -12_998, -83_237]);
+        let p = AccelReference::from_sample(&initial)
+            .unwrap()
+            .up()
+            .predict(initial.angular_velocity, 2404)
+            .unwrap();
+        assert_eq!(p.0, [24_773_639_822, -60_615_300_076, 1_097_559_962_727]);
+        // Check both paths with a geometrically available reference:
+        // caller schedules zero, or innovation rejects a valid force.
+        for (force, scheduled, expected_raw) in [
+            ([21_831, -59_293, 1_000_000], 0, NORM_SCORE_FULL_Q16),
+            ([-21_831, 59_293, -1_000_000], NORM_SCORE_FULL_Q16, 0),
+        ] {
+            let sample = regression_sample(force, [0; 3]);
+            let a = FusionConfig::default().assess(p, &sample, 2404).unwrap();
+            assert!(a.reference().is_ok());
+            assert_eq!(a.raw_score_q16(), expected_raw);
+            let result = a.correct(scheduled).unwrap();
+            assert_eq!(result.effective_score_q16, 0);
+            assert_eq!(result.weight_q40, 0);
+            assert_eq!(result.up.0, p.0);
+        }
+    }
 }

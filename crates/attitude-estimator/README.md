@@ -282,12 +282,19 @@ Hint compensation is experimental and disabled by default. Explicit
 command-model aiding does not make commands measurements. An accepted hint
 must describe acceleration at the IMU (not the axle), exclude gravity,
 match sample timestamp exactly, and declare total vector uncertainty
-<=20,000 ug. The caller must establish that bound independently.
+<=20,000 ug. The caller must establish that bound independently, including
+input quantization (both the specific force and hint, as applicable) and
+all other relevant model, measurement and representation errors.
 Subtract once in body coordinates with widened arithmetic; residual components
 are bounded by +/-40,000,000 ug. No implicit lever-arm correction.
 Absent/invalid/stale/unqualified hints fall back to uncompensated scoring
-with explicit status. A selected hint with unavailable specific force or
-unusable residual is not a usable reference and never fabricates a value.
+with explicit status. `HintStatus::Selected` means the hint passed provenance,
+timestamp and declared uncertainty checks; it does not mean compensation
+produced a usable observation or was applied to the attitude. A selected hint
+may coexist with `reference() == Err(...)` (e.g. missing specific force) or
+with zero correction weight. Supervisors must check the reference result,
+confidence and lifecycle eligibility separately, never authorize correction
+or motion from hint status alone. No unavailable residual fabricates a value.
 
 For nonzero declared uncertainty e, norm deviation is increased by e plus
 one ug to cover the physical integer square-root floor. The chord distance
@@ -296,7 +303,10 @@ and true gravity vector g, the triangle inequality gives
 |r/|r| - g/|g|| <= 2e/|r|. The 17 LSB allowance covers normalized vector
 quantization and chord floor; the denominator is a lower bound. References
 below 0.25g are unavailable, so no division by zero occurs. An exact hint
-(e=0) follows the base integer predicates. This is a conservative
+(e=0) follows the base integer predicates without additional uncertainty
+allowance; use zero only when the residual is exact in the declared integer
+domain (e.g. a synthetic oracle), not merely when model uncertainty is unknown
+or omitted. This is a conservative
 heuristic, not a probability or proof of a truthful hint.
 
 ATT-06 is stateless: the caller must enforce exceptional-interval policy,
