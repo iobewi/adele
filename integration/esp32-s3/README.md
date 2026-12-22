@@ -1,4 +1,4 @@
-# ESP32-S3 integration — V3 IRAM placement
+# ESP32-S3 integration — ATT-08-R2 internal SRAM placement
 
 This is an application linker-hook reference, not a firmware or hardware
 authorization. The portable crates remain unchanged by the target placement.
@@ -14,41 +14,72 @@ the diagnostic images, not a WCET or proof for the final application.
 
 ## Application build (esp-hal = 1.1.1)
 
-Use the supplied `rwtext_hook.x` from the application link search path.
-The pinned HAL includes this file **inside** its `.rwtext` output section
-when the `use_rwtext_ld_hook` configuration is enabled. For example, in
+Use both supplied hooks from the application link search path. The pinned
+HAL includes `rwtext_hook.x` **inside** `.rwtext` (instruction SRAM) and
+`rwdata_hook.x` **inside** `.data` (data SRAM) when their corresponding
+configuration switches are enabled. For example, in
 the firmware's `.cargo/config.toml`, alongside its existing target flags:
 
 ```toml
 [env]
 ESP_HAL_CONFIG_USE_RWTEXT_LD_HOOK = "true"
+ESP_HAL_CONFIG_USE_RWDATA_LD_HOOK = "true"
 ```
 
-The application can copy the hook into its manifest directory and add that
+The application can copy both hooks into its manifest directory and add that
 directory to the linker script search path using its own `build.rs`:
 
 ```rust
 fn main() {
     println!("cargo:rerun-if-changed=rwtext_hook.x");
+    println!("cargo:rerun-if-changed=rwdata_hook.x");
     println!("cargo:rustc-link-search={}", env!("CARGO_MANIFEST_DIR"));
 }
 ```
 
 Keep the normal HAL linker script (`-Tlinkall.x`), target and startup
-configuration. Do not pass this section fragment as a separate `-T`
-script. Configure the processor explicitly for 240 MHz. The hook matches
-crate-qualified text and literal sections and wide integer helpers as in V3;
-it is intentionally broad rather than an unqualified finer selection.
-Do not enable it for other targets by default.
+configuration. Do not pass either section fragment as a separate `-T`
+script. Configure the processor explicitly for 240 MHz. Do not enable the
+hooks for other targets by default.
+
+The R7 independent measurement of R1 reached 132.9 us maximum in nominal
+continuous operation and 155 us maximum wall time on four cold starts.
+Its ELF audit nevertheless found two nominal-path flash callees:
+`compiler_builtins::int::specialized_div_rem::u128_div_rem` and the
+`<i64 as Ord>::clamp` instantiation. R2 extends the text selection to cover
+both, including their literal pools. The data hook puts all ordinary
+`.rodata` input sections in internal DRAM for this dedicated control image:
+anonymous or merged constants cannot safely be selected by crate name.
+This deliberately costs SRAM rather than risking a flash reference. Flash
+remains the persistent source of the initialized image; DRAM holds the
+runtime copy. The hooks do not use PSRAM as internal-memory replacement.
+
+Large future model weights or other assets require an explicit memory
+budget and an application-specific placement policy; do not silently
+remove the broad data selection or assume all 512 KiB is free. Any exclusion
+must be shown unreachable from the nominal control path and checked again.
+
+Application-owned clock callbacks (including their callees), and other
+nominal-path code outside the matched crates, must also execute from internal
+memory. For example, use the pinned HAL's `#[esp_hal::ram]` annotation on a
+non-inlined clock callback and inspect its linked instructions/calls. The
+annotation alone does not move its callees. ROM routines may be used if
+verified not to fetch flash data. Do not assume the names in these hooks
+constitute a complete call-graph proof.
 
 ## Image gate and qualification
 
 For each actual firmware ELF:
 
 - Produce and inspect its linker map and disassembly, with and without the
-  hook. Confirm the estimator, controller, supervisor, called compiler
-  helpers and required literal pools are in the intended internal-memory
-  sections; account for transitive calls and any remaining flash accesses.
+  hooks. The nominal control path (including clock callbacks, all direct
+  and indirect callees, literal pools, jump tables, constants and referenced
+  data) must not fetch from flash or PSRAM. All executable instructions must
+  reside in instruction SRAM or verified on-chip ROM; data must be internal.
+  Diagnose any remaining flash references, separating unreachable diagnostic
+  and panic paths from nominal paths. Do not use the hook as a guarantee of
+  cache-disable safety for exception paths. Inspect the final image even if
+  all ordinary `.rodata` has moved to `.data`.
 - Check the actual linker memory regions, IRAM/DRAM/stack and shared SRAM
   consumption. The measured 38 KiB increment is not a guaranteed footprint
   or a statement that all nominal SRAM is available.
@@ -58,7 +89,9 @@ For each actual firmware ELF:
 - Requalify the complete image with real monotonic timestamps, 416 Hz
   nominal operation, cold start and first recovery, watchdog, real driver
   acquisition and interrupts, representative data/instruction cache
-  pressure, and eventual neural/second-core load. Distinguish the estimator
+  pressure (including deliberate instruction-cache displacement), and eventual
+  neural/second-core load. R7 P02 isolated watchdog timing was BLOCKED by a
+  bench clock regression; integrated coverage passed. Distinguish the estimator
   and full software-cycle deadlines from acquisition, scheduling and motor
   output latency.
 - The independent physical/scheduling watchdog remains required. Do not
