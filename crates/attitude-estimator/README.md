@@ -1,16 +1,17 @@
 # attitude-estimator
 
-Hardware-independent integer inertial measurement and reduced-attitude building
-blocks. ATT-02 implements sample representation and mounting; ATT-03 adds known
-calibration and initial gyro offset estimation. ATT-04 adds an uncompensated
-accelerometer-only apparent up direction and pitch. No fused attitude
-estimate or validity for motor operation is provided yet. ATT-05 implements
-pure gyroscope prediction without fusion or supervision. See
-[ATT design](../../docs/attitude-design.md).
+Hardware-independent integer reduced-attitude estimator. It combines known
+calibration, mounting, Q40 gyro propagation, acceleration reference scoring,
+optional qualified acceleration compensation, complementary fusion and a
+stateful lifecycle. Use `AttitudeEstimator` for the stateful interface and
+`ControlEstimate` for the small pitch/rate projection. It does not estimate
+absolute yaw, certify physical attitude or authorize motor operation. The
+separate numerical primitives remain available for independent use.
+See [design](../../docs/attitude-design.md) and [qualification](../../docs/attitude-qualification.md).
 
 - Source specific force: three signed micro-g components, each within +/-16g.
 - Source angular velocity: three signed millidegrees/s components, each within
-  +/-2000 deg/s. Corrected vector-norm limits are a later stage.
+  +/-2000 deg/s. Corrected vector-norm limits are checked after calibration and mounting.
 - Source samples use a caller-provided monotonic microsecond timestamp and
   explicit independent accel/gyro acquisition status. Saturated, missing or
   invalid observations carry no numeric payload.
@@ -140,7 +141,7 @@ For example, an inverted robot can have zero pitch.
 
 `norm_score_q16()` returns a norm-only score: 65536 when the norm error
 from 1g is <=0.05g, zero at >=0.15g, nearest linear interpolation between
-these limits. It is not a probability or the future innovation-gated
+these limits. It is not a probability or the innovation-gated
 fusion score. An acceleration of 0.3g horizontally can still produce
 a full norm score and a false pitch of about 16.7 degrees. Norm-preserving
 translation can do likewise. ATT-06 separately implements optional
@@ -191,7 +192,7 @@ and conversion before calling prediction. An arithmetic interval accepted
 here is **not** a declaration of timing, freshness, hold-error budget or
 controller eligibility. No state/history is stored and there is no
 initialization window, fallback to accel, error-budget renewal or fusion.
-The 60-second numerical qualification deliberately bypasses future gyro-only
+The 60-second numerical qualification deliberately bypasses stateful gyro-only
 episode limits; it is not permission for 60 seconds of control.
 
 The current rate is held constant over the preceding interval. Each signed
@@ -209,15 +210,15 @@ Worst admitted rotation is 20 degrees per step; displacement norm <0.35,
 pre-normalization component magnitude <1.42*2^40, square sum <2^83,
 cross component <2^81, and normalization numerator <2^81. All fit the
 wide integer domains. The output norm and component invariants are preserved.
-A singular pitch does not invalidate the vector primitive; a later
-supervisor will refuse control without valid pitch/rate and geometry.
+A singular pitch does not invalidate the vector primitive; the integrated
+supervisor refuses control without valid pitch/rate and geometry.
 
 Independent host rotation oracles cover signed axes, mixed rates,
 interval boundaries, jitter, singular and inverted geometry, 60-second
 high-rate and slow-rate trajectories, and exact Q40 arithmetic.
 The provisional entire-estimator target of 250 us on ESP32-S3 is not
-qualified by host tests or embedded compilation; actual target measurement
-remains required.
+qualified by host tests or embedded compilation alone. See the qualification
+summary for the subsequent inert on-target measurements and their limits.
 
 ## Exact arithmetic optimization (ATT-05-OPT)
 
@@ -312,12 +313,12 @@ heuristic, not a probability or proof of a truthful hint.
 ATT-06 is stateless: the caller must enforce exceptional-interval policy,
 initialization, time integrity, continuous 50 ms recovery confirmation,
 500 ms ramp, episode timeout and requalification, and control eligibility
-in the later lifecycle/integration stages. Scheduling zero disables
+in the stateful lifecycle/integration layers. Scheduling zero disables
 correction; it does not authorize gyro-only motion. An arithmetic interval
 admitted by this primitive does not authorize a motor update. The 250 us
 full-estimator target at 416 Hz and 240 MHz is unchanged; target timing and
-cache behavior of the new path must be measured independently before
-closing ATT-06. Reserve CPU/memory/scheduling headroom for the later neural
+cache behavior require independent target measurements (see the
+qualification summary). Reserve CPU/memory/scheduling headroom for the later neural
 supervisor; no neural inference or PID integration is introduced here.
 
 ## ATT-07 — Stateful estimator
@@ -345,7 +346,7 @@ also detects regression following a short drop. An explicitly unavailable
 gyro at a new timestamp is fatal, even if too soon. Hard gaps and unqualified
 exceptional gaps latch Invalid. Exceptional gaps within the configured hard
 limit require explicit qualified gyro/acceleration bounds and skip reference
-construction; ATT-08 must also enforce the controller watchdog and timing.
+construction; the integrated controller additionally enforces watchdog and timing.
 
 A reference score <32768 or unavailable reference enters GyroOnly with
 zero correction. The episode origin is the last accepted normal reference

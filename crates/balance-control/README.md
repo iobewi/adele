@@ -87,11 +87,14 @@ integrated period qualification.
 Cold first execution and cold recovery paths previously exceeded 250 us.
 This library has no ESP32-specific linker placement or cache prewarming:
 the actual firmware must qualify all paths before physical arming.
-The independent R6b V3 diagnosis demonstrated promising IRAM results;
-see the [application linker-hook reference](../../integration/esp32-s3/README.md).
-Those measurements precede this deadline change and cannot certify the
-final image. Recheck at 240 MHz with representative cache pressure,
-interrupts, driver, control and neural load. The future
+The independent R8 synthetic-input bench qualified the ATT-08-R2 SRAM
+placement: nominal PID chain median 108.6 us, maximum 124.7 us across tested
+continuous scenarios. No flash/cache dependence was identified on that
+bench's nominal control path. See the [application linker-hook reference](../../integration/esp32-s3/README.md)
+and [qualification summary](../../docs/attitude-qualification.md). These
+observations are not a WCET or physical control-loop certification. Recheck
+at 240 MHz with the actual image, interrupts, driver, sensor and neural load.
+The future
 neural supervisor must not bypass any eligibility gate, nor delay the
 critical path; no neural inference or neural authority is implemented here.
 

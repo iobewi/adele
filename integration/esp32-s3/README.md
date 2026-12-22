@@ -54,6 +54,16 @@ This deliberately costs SRAM rather than risking a flash reference. Flash
 remains the persistent source of the initialized image; DRAM holds the
 runtime copy. The hooks do not use PSRAM as internal-memory replacement.
 
+The independent R8 application (R2 candidate) confirmed all 30 nominal
+functions and 212 literal pools in instruction SRAM, with nominal jump
+tables and constants in data SRAM. It used an application-owned clock
+placement rule. The incremental shared SRAM cost was 41,288 bytes versus
+R1 (approximately 81 KiB cumulatively versus flash-only V0, across the
+bench images). In R8, 200 KiB of pressure/INT8 test assets were deliberately
+kept outside the generic `.rodata.*` input selection in `.srodata.*` and
+verified in flash. This is an application policy example, not a blanket
+exception for control data or a guarantee for other linker layouts.
+
 Large future model weights or other assets require an explicit memory
 budget and an application-specific placement policy; do not silently
 remove the broad data selection or assume all 512 KiB is free. Any exclusion
@@ -90,8 +100,9 @@ For each actual firmware ELF:
   nominal operation, cold start and first recovery, watchdog, real driver
   acquisition and interrupts, representative data/instruction cache
   pressure (including deliberate instruction-cache displacement), and eventual
-  neural/second-core load. R7 P02 isolated watchdog timing was BLOCKED by a
-  bench clock regression; integrated coverage passed. Distinguish the estimator
+  neural/second-core load. R7 P02 isolated watchdog timing was blocked by a
+  bench clock regression; R8 P03 subsequently passed (10,000 calls, median
+  0.39 us). Distinguish the estimator
   and full software-cycle deadlines from acquisition, scheduling and motor
   output latency.
 - The independent physical/scheduling watchdog remains required. Do not
