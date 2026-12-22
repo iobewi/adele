@@ -313,4 +313,48 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn normalization_odd_norm_rounding_boundary() {
+        // N08: with norm = 2^40 + 1, 2^40 == -1 (mod norm).
+        // axis = (norm + 1)/2 yields a remainder of floor(norm/2),
+        // immediately below the half-unit. Rounding the half-norm up
+        // instead of down produces an erroneous extra unit.
+        let norm = (1_u64 << 40) + 1;
+        let axis = norm.div_ceil(2) as i64;
+        for a in [axis - 1, axis, axis + 1] {
+            let axes = [a, -a, 0];
+            assert_eq!(
+                normalize_q40_components(axes, norm),
+                axes.map(|v| legacy_round(i128::from(v) << 40, i128::from(norm)) as i64)
+            );
+        }
+        assert_eq!(
+            normalize_q40_components([axis, -axis, 0], norm),
+            [1_i64 << 39, -(1_i64 << 39), 0]
+        );
+    }
+
+    #[test]
+    fn normalization_reciprocal_low_digit_boundary() {
+        // N22: norm = S + 2^20, S = 2^40. S^2 mod norm is
+        // norm - 2^20, so adding one to the high-digit remainder
+        // incorrectly increments the low quotient digit. At axis=S/2
+        // this makes the initial guess exceed the exact rounded quotient.
+        let norm = (1_u64 << 40) + (1_u64 << 20);
+        let axis = 1_i64 << 39;
+        for n in [norm - 1, norm, norm + 1] {
+            for a in [axis - 1, axis, axis + 1] {
+                let axes = [a, -a, 0];
+                assert_eq!(
+                    normalize_q40_components(axes, n),
+                    axes.map(|v| legacy_round(i128::from(v) << 40, i128::from(n)) as i64)
+                );
+            }
+        }
+        assert_eq!(
+            normalize_q40_components([axis, -axis, 0], norm),
+            [549_755_289_600, -549_755_289_600, 0]
+        );
+    }
 }

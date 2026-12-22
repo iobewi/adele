@@ -639,3 +639,61 @@ fn lightweight_control_projection_matches_full_snapshot_all_states() {
         }
     }
 }
+
+#[test]
+fn control_projection_retains_last_accepted_timestamp_after_drop() {
+    // N17: observed time is not accepted time and cannot refresh control data.
+    let (mut e, t) = initialized(config(None));
+    let before = e.control_estimate();
+    assert_eq!(
+        e.update(&good(t + 999)),
+        EstimatorUpdate::Dropped(DroppedSample::TooSoon)
+    );
+    let after = e.control_estimate();
+    assert_eq!(after, before);
+    assert_eq!(after.sample_time, Some(SampleTime::from_us(t)));
+    assert!(after.is_fresh(SampleTime::from_us(t + 999), 999));
+    assert!(!after.is_fresh(SampleTime::from_us(t + 999), 998));
+    accepted(&mut e, good(t + 1000), EstimatorState::Valid);
+    assert_eq!(
+        e.control_estimate().sample_time,
+        Some(SampleTime::from_us(t + 1000))
+    );
+}
+
+#[test]
+fn control_projection_invalid_is_never_fresh_even_with_retained_time() {
+    // N20: fault retains diagnostic geometry/time but revokes freshness.
+    let (mut e, t) = initialized(config(None));
+    assert!(e.control_estimate().is_fresh(SampleTime::from_us(t), 0));
+    let mut s = good(t + 1);
+    s.angular_velocity = Measurement::Missing;
+    assert_eq!(
+        e.update(&s),
+        EstimatorUpdate::Fault(EstimatorFault::GyroUnavailable(Unavailable::Missing))
+    );
+    let c = e.control_estimate();
+    assert_eq!(c.state, EstimatorState::Invalid);
+    assert_eq!(c.sample_time, Some(SampleTime::from_us(t)));
+    assert!(c.up_q30.is_some());
+    assert!(!c.is_fresh(SampleTime::from_us(t), 0));
+    assert!(!c.is_fresh(SampleTime::from_us(t + 1), u64::MAX));
+}
+
+#[test]
+fn control_projection_preserves_signed_nonzero_pitch_rate() {
+    // N24: pure pitch, upright, y=0 and z>0; projected rate equals gyro Y.
+    for rate in [-45_000, 45_000] {
+        let (mut e, t) = initialized(config(None));
+        accepted(
+            &mut e,
+            sample(t + 1000, [0, 0, 1_000_000], [0, rate, 0]),
+            EstimatorState::Valid,
+        );
+        let c = e.control_estimate();
+        let (pitch, projected_rate) = c.pitch_and_rate.unwrap().unwrap();
+        assert_eq!(projected_rate, rate);
+        assert_eq!(pitch.signum(), rate.signum());
+        assert_eq!(c.pitch_and_rate, e.snapshot().pitch_and_rate);
+    }
+}
