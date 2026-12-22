@@ -319,3 +319,73 @@ full-estimator target at 416 Hz and 240 MHz is unchanged; target timing and
 cache behavior of the new path must be measured independently before
 closing ATT-06. Reserve CPU/memory/scheduling headroom for the later neural
 supervisor; no neural inference or PID integration is introduced here.
+
+## ATT-07 — Stateful estimator
+
+`AttitudeEstimator` owns calibration, mounting, numerical configuration and
+the accepted Q40 state. It has no PID or motor dependency. Construction is
+uninitialized; `begin_initialization` requires an explicit physical
+immobilization assertion. Each `initialize_sample` must reaffirm it, and
+a coherent window of at least 200 ms (at most 401 samples) is required.
+The gyro norm must be <=2 deg/s, physical force norm within 0.05g, and
+each force component range <=0.03g. Seed from the rounded arithmetic mean
+of corrected body-frame force, never from one sample or an acceleration
+hint. Rejected windows are discarded; explicit restart is required.
+Clock regression latches a fault. `reset` discards estimate/timers and
+keeps configuration, calibration and mounting. Replacing calibration
+(including identical values) clears old data and requires explicit reset
+and initialization. Reference readiness starts only on the accepted seed,
+without retroactive confidence credit for the initialization window.
+
+`update` uses the real interval since the last accepted sample. Default normal
+range is 1..=5 ms, configurable within the 500..=10,000 us arithmetic
+domain (normal max <=5 ms). Duplicate/short samples do not advance accepted
+state, scores, estimate time or timers; a diagnostic last-observed timestamp
+also detects regression following a short drop. An explicitly unavailable
+gyro at a new timestamp is fatal, even if too soon. Hard gaps and unqualified
+exceptional gaps latch Invalid. Exceptional gaps within the configured hard
+limit require explicit qualified gyro/acceleration bounds and skip reference
+construction; ATT-08 must also enforce the controller watchdog and timing.
+
+A reference score <32768 or unavailable reference enters GyroOnly with
+zero correction. The episode origin is the last accepted normal reference
+before loss, and is retained through intermittent good samples. Confirmation
+requires 50 ms of continuous accepted references from the first good sample.
+At confirmation the Valid correction starts at zero; a time-based ceiling
+increases by full Q16 scale in 500 ms (floor, capped immediately by raw
+score). Requalification requires effective score >=32768 continuously
+for 200 ms, measured from the first qualifying accepted estimate; only then
+is the prior episode discarded. The original 500 ms deadline is checked
+before every gyro-only update, including the sample that would confirm
+recovery. During confirmed Valid recovery a spent episode may remain as a
+diagnostic; a new loss before requalification must use its old deadline.
+No automatic recovery from Invalid. Rejected updates retain the last accepted
+direction, rate, confidence and timestamp for diagnostics; Invalid is never fresh.
+
+`QualifiedGyroBounds` is an explicit assertion of bounded residual rate error
+(<=2000 mdeg/s) and angular acceleration (mdeg/s²) over the operating domain.
+With such a bound, the episode charges each admitted interval, conservatively
+including the ramp until requalification: ceil(b*dt_us/1000) microdegrees,
+ceil(A*dt_us²/(2e9)) microdegrees for hold error, and 1000 microdegrees
+per prediction (N4 one-step numerical allocation). At >=1,100,000
+microdegrees or >=500 ms, gyro-only propagation faults, whichever comes first.
+This allocation is conditional, not a proof of absolute error or physical
+safety. The per-step allocation can expire earlier than 500 ms at short
+intervals. With no qualified bounds (the default), a time-bounded GyroOnly
+diagnostic estimate may be published, but conditional continuation is
+unavailable and exceptional intervals are rejected.
+
+`snapshot` lazily extracts the public direction, pitch and projected gyro
+rate from the accepted Q40 state, sharing one lateral norm and CORDIC; rate
+uses a bounded signed 64-bit quotient and is not the derivative of the
+accelerometer correction. A near-singular pitch is an explicit error, while
+the vector is retained. The snapshot carries reference and hint status,
+confidence, recovery progress and budget information, plus calibration and fault.
+Freshness requires a usable lifecycle state and a caller-supplied now and
+maximum age. Retained values after a fault describe the last accepted sample,
+not the rejected observation. Reference readiness and conditional gyro-only
+budget availability are **not** arming or driving authorization: ATT-08
+must also check geometry, freshness, physical qualifications and controller
+limits, and own the motor fault latch. No neural or motor code is executed
+here. Final integrated timing and cold-cache behavior still require target
+measurement; the 250 us budget is unchanged.

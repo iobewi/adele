@@ -7,13 +7,15 @@
 //! calibration and initial gyro offset estimation under asserted immobility.
 //! ATT-04 adds an accelerometer-only apparent gravity direction and pitch.
 //! ATT-05 adds pure gyroscope prediction; ATT-06 adds reference scoring and
-//! pure complementary fusion. No lifecycle supervision or motor control.
+//! pure complementary fusion. ATT-07 adds the stateful estimator lifecycle.
+//! No motor control or controller arming authority.
 //! See the crate README for conventions.
 
 #![doc = include_str!("../README.md")]
 
 mod accel_reference;
 mod calibration;
+mod estimator;
 mod fusion;
 mod gyro_bias;
 mod integer_math;
@@ -37,6 +39,13 @@ pub use gyro_bias::{
     MAX_INTERVAL_DOMAIN_US, MIN_INTERVAL_DOMAIN_US, MIN_OBSERVATION_US, ONE_G_UG,
 };
 
+pub use estimator::{
+    AttitudeEstimator, AttitudeSnapshot, DroppedSample, EstimatorConfig, EstimatorConfigError,
+    EstimatorFault, EstimatorState, EstimatorTiming, EstimatorUpdate, InitializationRejection,
+    QualifiedGyroBounds, ReferenceStatus, GYRO_ONLY_ERROR_LIMIT_UDEG, GYRO_ONLY_LIMIT_US,
+    INITIALIZATION_MAX_SAMPLES, INITIALIZATION_US, NUMERICAL_STEP_ALLOWANCE_UDEG,
+    RECOVERY_CONFIRM_US, RECOVERY_RAMP_US, REFERENCE_READY_US,
+};
 pub use fusion::{
     FusionAssessment, FusionConfig, FusionError, FusionUpdate, HintPolicy, HintRejection,
     HintStatus, DEFAULT_FUSION_TAU_US, FULL_INNOVATION_Q40, MAX_FUSION_TAU_US,

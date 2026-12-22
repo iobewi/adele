@@ -91,6 +91,31 @@ impl UpDirection {
         // Nearest mdeg, ties away from zero. CORDIC result fits i32.
         Ok(div_round(i128::from(microdegrees), 1_000) as i32)
     }
+
+    /// Pitch and projected gyro rate in (mdeg, mdeg/s), sharing the lateral
+    /// norm. The rate is gyro kinematics, not a derivative of the correction.
+    pub fn pitch_and_rate(
+        self,
+        angular_velocity: crate::BodyAngularVelocity,
+    ) -> Result<(i32, i32), PitchError> {
+        let [x, y, z] = self.0;
+        let lateral = sqrt_floor_q40(square(y) + square(z)) as i64;
+        if lateral < SINGULAR_LATERAL_Q40 {
+            return Err(PitchError::NearSingularity);
+        }
+        let microdegrees = cordic_atan2_nonnegative_x(-x, lateral);
+        let pitch = div_round(i128::from(microdegrees), 1_000) as i32;
+        // |numerator| <= 2 * 2e6 * 2^40 < i64::MAX. No wide division.
+        let [_, wy, wz] = angular_velocity.mdeg_s().map(i64::from);
+        let numerator = wy * z - wz * y;
+        let magnitude = (numerator.unsigned_abs() + lateral as u64 / 2) / lateral as u64;
+        let rate = if numerator < 0 {
+            -(magnitude as i32)
+        } else {
+            magnitude as i32
+        };
+        Ok((pitch, rate))
+    }
 }
 
 /// One apparent gravity reference associated with a coherent sample.
