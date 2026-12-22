@@ -1,8 +1,10 @@
 # ATT-00 — Qualification summary and final review gate
 
-**Status (2026-12-22):** ATT-08-R2 independently qualified, ATT-09 final
-independent review pending. This is a maintainer-side synthesis of the
-stage reports, not a new independent verdict. PR #7 remains Draft.
+**Status (2026-12-22):** ATT-00 final independent qualification PASS (ATT-09),
+for candidate [`45933db688b59ea8b10bc2b7c7825604c2809fa6`](https://github.com/iobewi/adele/commit/45933db688b59ea8b10bc2b7c7825604c2809fa6).
+This maintainer-side synthesis records Claude's independent verdict and the
+documentary corrections O1/O2; it does not claim a new independent run on
+these corrections. Merge remains subject to maintainer approval.
 The qualified executable source and placement baseline is
 [`456608d4fbd3c457635ad962476a9a92d4530830`](https://github.com/iobewi/adele/commit/456608d4fbd3c457635ad962476a9a92d4530830).
 Subsequent documentation changes must not change executable behavior.
@@ -19,11 +21,10 @@ Subsequent documentation changes must not change executable behavior.
 | ATT-07/OPT/R1 | Lifecycle, timeout/episode budgets, recovery and lightweight control projection; exact optimizations; five independent mutation gaps closed, 151 tests at R1. Historical dynamic reserves retained. |
 | ATT-08/R1/R2 | Integrated PD/PID, deadline suppression, sticky fault and no implicit rearm; 178 tests debug/release, R1 original M20/M24/M25 plus N01–N07 detected; R2 only placement/documentation changed. R8 closes cold, nominal SRAM-path and isolated watchdog timing reserves on the synthetic bench. |
 
-These staged results do not replace the final traceability check against
-**all** frozen design criteria. Detailed reports, traces and mutation patches
-belong to the stage qualification records; do not infer missing evidence
-from a green CI or from this summary. The final reviewer must mark any
-unreproducible or missing evidence explicitly.
+The final independent ATT-09 review checked all 22 frozen criteria against
+measured evidence, including new independent N1 and C1 oracles. Detailed
+reports, traces and mutation patches remain in the stage qualification
+records; this summary is not a substitute for their evidence.
 
 ## R8 — accepted timing and placement baseline
 
@@ -47,7 +48,8 @@ bench image, not guaranteed WCET or physical balancing evidence.
 Cold first command wall time was 127 us on R2 (155 us on R1).
 No spontaneous deadline fault or missed period in the reported scenarios;
 R8 P03 isolated watchdog: median 0.39 us, 10,000 accepted calls. R7 injected
-seven deadline overruns: all refused and latched. The 32 KiB pressure job
+six deadline overruns: all refused and latched; one additional control case
+(210 us total) was correctly accepted. The 32 KiB pressure job
 exceeded a period in calibration and ran only on alternate periods: do not
 claim continuous per-period 32 KiB pressure coverage. Its remaining R2 peak
 includes flash-resident calling glue outside the controller path. Ordinary
@@ -88,7 +90,34 @@ unchanged; the 200 us performance goal was achieved on this bench.
   placement and re-audit. The R8 example placed 200 KiB of pressure/weight
   assets into `.srodata.*` in flash. Real neural inference is unqualified.
 
-## ATT-09 — final independent qualification gate
+## ATT-09 — final independent qualification result
+
+Independent report: *Qualification finale ATT-09 / ATT-00*, 2026-12-22,
+on `45933db688b59ea8b10bc2b7c7825604c2809fa6`. Recommendation: merge after
+maintainer approval; no blocking findings.
+
+| Check | Result |
+| --- | --- |
+| Q01–Q12 | 12/12 PASS |
+| Frozen design criteria | 22/22 PASS, no FAIL or BLOCKED |
+| Repository tests | 178/178 in debug and release, including doc-tests |
+| Strict build/check chain | 17/17 PASS, RISC-V and Xtensa included |
+| Numerical and dynamic evidence | 39/40 replay result files byte-identical; remaining differences only host timing; external ATT-08-R1 oracle output identical |
+| Original mutations replayed | 156 occurrences: 147 non-equivalent detected by repository tests, nine equivalent occurrences (eight distinct mutants, P18 repeated) |
+| Additional N1/C1 independent oracles | 24 proper mountings recognized out of 216 combinations; 2,996 valid bias windows accepted (max error 0.254 mdeg/s), 3,000 defective windows rejected |
+| R8 timing and internal placement | Preserved by executable baseline identity; no additional flash |
+
+O1/O2: documentation clarifies the six refused R7 overruns plus one
+accepted control case and the alternate-period 32 KiB pressure scenario.
+O3: four non-equivalent mutants were not detected by the replayed standalone
+independent oracles, but every one was detected by the repository tests;
+overall mutation coverage is complete in the reported scope. Thirty old
+mutants were no longer applicable after earlier code rewrites; subsequent
+mutations cover the rewritten paths. The two Q30 regression mutations were
+recreated and detected. No new code or numerical qualification is required
+for the documentation corrections, provided executable behavior is unchanged.
+
+### Final review checklist (historical protocol)
 
 Use the exact final documentation candidate SHA and the R2 executable
 baseline above. The review must not alter code, tests, thresholds, or
@@ -118,6 +147,7 @@ hardware gap needs a separate decision and authorization.
 Deliver an independent qualification report and evidence archive with exact
 candidate identities, reproducible traces or pointers to verified prior
 evidence, commands/statuses, mutation evidence and outstanding findings.
-Keep PR #7 Draft. Neither the final software verdict nor its eventual merge
-authorizes motor power or real self-balancing. SIM-00 and physical
+The review kept PR #7 Draft until maintainer approval. Neither the final
+software verdict nor its eventual merge authorizes motor power or real
+self-balancing. SIM-00 and physical
 integration remain separate gates.

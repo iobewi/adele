@@ -2,7 +2,9 @@
 
 Status: ATT-01 through ATT-08-R2 implemented and independently qualified in
 stages, with documented limitations. ATT-09 final independent qualification
-is pending; PR #7 remains Draft and no merge or motor authorization is granted.
+PASS on `45933db688b59ea8b10bc2b7c7825604c2809fa6`: 12/12 review controls and
+22/22 frozen criteria. Merge subject to maintainer approval; no motor
+authorization is granted.
 
 Integer accelerometer/gyro fusion, calibration, fresh samples at nominal
 416 Hz, timing and fault contracts. The reduced attitude estimator and its
@@ -14,4 +16,4 @@ neural supervisor are outside this scope.
 - [ESP32-S3 placement and application requirements](../../integration/esp32-s3/README.md)
 
 Rust `no_std`, integer arithmetic, no allocation or unsafe in embedded cores.
-Independent final review before merge. Physical qualification remains separate.
+Independent final review completed. Physical qualification remains separate.
