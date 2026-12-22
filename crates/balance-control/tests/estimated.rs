@@ -431,7 +431,8 @@ fn gyro_fault_at_new_short_timestamp_is_fatal() {
 fn estimator_deadline_inclusive_and_late_projection_suppressed() {
     let (mut c, t) = armed(true);
     let s = good(t + 2400);
-    let mut times = [t + 2400, t + 2650, t + 2655].into_iter();
+    // At exactly 250 us both deadlines now coincide.
+    let mut times = [t + 2400, t + 2650, t + 2650].into_iter();
     assert_eq!(
         c.update(&s, || times.next().unwrap()),
         Ok(EstimatedCycle::Command(VelocityCommand::ZERO))
@@ -711,5 +712,115 @@ fn repeated_arm_cannot_refresh_watchdog_timestamp() {
     c.arm(t + 4400, authorization()).unwrap();
     assert_eq!(c.watchdog(t + 5400), Ok(()));
     assert_eq!(c.watchdog(t + 5401), Err(EstimatedFault::StaleEstimate));
+    assert!(!c.is_armed());
+}
+
+#[test]
+fn arming_watchdog_uses_accepted_sample_time_not_request_time() {
+    // M20: at arm the current sample is already 100 us old.
+    let mut c = build(true);
+    let t = ready(&mut c, [0, 0, 1_000_000]);
+    c.arm(t + 100, authorization()).unwrap();
+    assert_eq!(c.watchdog(t + 3000), Ok(()));
+    assert_eq!(c.watchdog(t + 3001), Err(EstimatedFault::StaleEstimate));
+    assert!(!c.is_armed());
+}
+
+#[test]
+fn sample_future_at_entry_is_rejected_even_if_processing_clock_catches_up() {
+    // M24: a later clock reading cannot retroactively validate input.
+    let (mut c, t) = armed(true);
+    let sample = good(t + 2400);
+    let mut readings = [t + 2399, t + 2400, t + 2401].into_iter();
+    assert_eq!(
+        c.update(&sample, || readings.next().unwrap()),
+        Err(EstimatedFault::ClockRegression)
+    );
+    assert_eq!(readings.next(), Some(t + 2400));
+    assert_eq!(
+        c.control_estimate().sample_time,
+        Some(SampleTime::from_us(t))
+    );
+    assert!(!c.is_armed());
+}
+
+#[test]
+fn subsequent_calibration_fault_cannot_overwrite_first_fault() {
+    // M25: calibration replacement invokes fail() even after a fault.
+    let (mut c, t) = armed(true);
+    assert_eq!(c.watchdog(t + 3001), Err(EstimatedFault::StaleEstimate));
+    c.replace_calibration(Calibration::IDENTITY);
+    assert_eq!(c.fault(), Some(EstimatedFault::StaleEstimate));
+    assert_eq!(
+        c.arm(t + 3001, authorization()),
+        Err(EstimatedFault::StaleEstimate)
+    );
+    c.disarm();
+    assert_eq!(c.fault(), Some(EstimatedFault::StaleEstimate));
+    c.reset();
+    assert_eq!(c.fault(), None);
+    assert_eq!(
+        c.arm(0, authorization()),
+        Err(EstimatedFault::EstimateNotReady)
+    );
+}
+
+#[test]
+fn complete_cycle_deadline_at_249_250_251_for_pd_and_pid() {
+    assert_eq!(CONTROL_BUDGET_US, 250);
+    assert_eq!(ESTIMATOR_BUDGET_US, 250);
+    for pid in [false, true] {
+        for elapsed in [249, 250, 251] {
+            let mut c = if pid {
+                EstimatedBalanceController::new_with_pid(
+                    config(),
+                    estimator_config(true),
+                    Calibration::IDENTITY,
+                    Mounting::IDENTITY,
+                    policy(true),
+                    Gain::new(1, 1),
+                    Limits::new(-100, 100),
+                )
+                .unwrap()
+            } else {
+                build(true)
+            };
+            let t = ready(&mut c, [0, 0, 1_000_000]);
+            c.arm(t, authorization()).unwrap();
+            assert_eq!(command(&mut c, good(t + 2400)), VelocityCommand::ZERO);
+            let start = t + 4800;
+            let sample = sample(start, [0, 0, 1_000_000], [0, 45_000, 0]);
+            let mut readings = [start, start + 100, start + elapsed].into_iter();
+            let result = c.update(&sample, || readings.next().unwrap());
+            if elapsed <= 250 {
+                assert!(
+                    matches!(result, Ok(EstimatedCycle::Command(v)) if v != VelocityCommand::ZERO)
+                );
+                assert!(c.is_armed());
+                assert_eq!(c.pid_snapshot().is_some(), pid);
+            } else {
+                assert_eq!(result, Err(EstimatedFault::ControlDeadline));
+                assert!(!c.is_armed());
+                assert_eq!(c.pid_snapshot(), None);
+                assert_eq!(c.fault(), Some(EstimatedFault::ControlDeadline));
+                c.disarm();
+                assert_eq!(
+                    c.arm(start + elapsed, authorization()),
+                    Err(EstimatedFault::ControlDeadline)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn first_zero_command_cannot_bypass_complete_cycle_deadline() {
+    let (mut c, t) = armed(true);
+    let start = t + 2400;
+    let mut readings = [start, start + 100, start + 251].into_iter();
+    assert_eq!(
+        c.update(&good(start), || readings.next().unwrap()),
+        Err(EstimatedFault::ControlDeadline)
+    );
     assert!(!c.is_armed());
 }

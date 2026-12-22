@@ -9,6 +9,10 @@ use pid_core::{Limits, Snapshot};
 
 /// Frozen estimator/control-projection budget, not the entire PID/driver period.
 pub const ESTIMATOR_BUDGET_US: u64 = 250;
+/// Maximum entry-to-final-check time for the armed software control cycle.
+/// Acquisition, scheduling, physical output and an independent watchdog
+/// remain the firmware's responsibility.
+pub const CONTROL_BUDGET_US: u64 = 250;
 
 /// No default physical envelope: the caller must explicitly supply the
 /// lateral component limit on the public unit vector, in Q30 (sin of lateral
@@ -49,6 +53,7 @@ pub enum EstimatedFault {
     ClockRegression,
     StaleEstimate,
     EstimatorDeadline,
+    ControlDeadline,
 }
 
 /// No command is generated from dropped observations or while disarmed.
@@ -329,7 +334,8 @@ impl EstimatedBalanceController {
 
     /// One actual observation, with a caller-provided monotonic microsecond
     /// clock read at entry, after estimator/projection, and before returning
-    /// a command. No timer-derived sample, no allocation, no hardware action.
+    /// a command. Both estimator/projection and full software-cycle elapsed
+    /// budgets are inclusive. No timer-derived sample or hardware action.
     /// The caller must independently enforce the scheduling/motor watchdog;
     /// reading time here is not a hard preemption mechanism or a WCET proof.
     pub fn update(
@@ -400,6 +406,9 @@ impl EstimatedBalanceController {
         }
         if let Err(error) = Self::check_episode(next_gyro_origin, finished_at) {
             return self.fail(error);
+        }
+        if finished_at - start > CONTROL_BUDGET_US {
+            return self.fail(EstimatedFault::ControlDeadline);
         }
         self.watchdog_sample_us = Some(attitude.sample_us);
         self.watchdog_gyro_origin_us = next_gyro_origin;

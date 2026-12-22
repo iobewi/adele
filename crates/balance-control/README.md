@@ -73,20 +73,25 @@ are independently established.
 The update clock callback must read the real shared monotonic microsecond
 clock on every invocation, not return a constant entry timestamp. In armed
 cycles, readings at entry and after estimator/control projection enforce
-the 250 us budget, including dropped observations. A third reading before
-returning a command checks watchdog and clock again. A late result is
-suppressed and the fault latched. This is an observed deadline check, not a
+the unchanged 250 us estimator budget, including dropped observations.
+A third reading before returning a command checks watchdog and clock
+again, then enforces the separate 250 us entry-to-final-check software-cycle
+deadline (including supervision and PID). Both boundaries are inclusive.
+If existing clock, freshness or episode checks fail, their fault takes
+precedence; otherwise a late result is suppressed, `ControlDeadline`
+latched and the PID reset. No return of a late first zero command either. This is an observed deadline check, not a
 preemption facility: an independent scheduling/motor watchdog remains a
 firmware responsibility. The PID and output transport also need their own
 integrated period qualification.
 
 Cold first execution and cold recovery paths previously exceeded 250 us.
 This library has no ESP32-specific linker placement or cache prewarming:
-the actual firmware must qualify all paths and provision IRAM or another
-demonstrably effective startup/runtime policy before physical arming. Prior
-R5/R5b timings cannot certify this integrated image. Recheck the target at
-240 MHz with representative cache pressure, interrupts, driver, control and
-neural load; the synthetic combined-load result was inconclusive. The future
+the actual firmware must qualify all paths before physical arming.
+The independent R6b V3 diagnosis demonstrated promising IRAM results;
+see the [application linker-hook reference](../../integration/esp32-s3/README.md).
+Those measurements precede this deadline change and cannot certify the
+final image. Recheck at 240 MHz with representative cache pressure,
+interrupts, driver, control and neural load. The future
 neural supervisor must not bypass any eligibility gate, nor delay the
 critical path; no neural inference or neural authority is implemented here.
 
