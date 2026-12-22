@@ -615,6 +615,19 @@ impl AttitudeEstimator {
         EstimatorUpdate::Accepted(next)
     }
 
+    /// Origin of the currently published gyro-only episode, if any.
+    /// A controller watchdog can enforce the same elapsed deadline even
+    /// between samples. A recovered Valid estimate has no active gyro-only
+    /// publication deadline; the private episode is still retained as needed
+    /// for requalification. No additional angle extraction or state mutation.
+    pub fn control_gyro_only_origin(&self) -> Option<SampleTime> {
+        if self.state == EstimatorState::GyroOnly {
+            self.episode.map(|episode| episode.origin)
+        } else {
+            None
+        }
+    }
+
     /// Lightweight output for every accepted real-time control update.
     /// Computes fresh pitch and projected gyro rate once, sharing the
     /// lateral root. It never advances timestamps or uses an older angle.

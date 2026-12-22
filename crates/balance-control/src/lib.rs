@@ -9,7 +9,11 @@ use pid_core::{Derivative, Gains, Limits, Pd, Pid, PidConfig, Sample, Snapshot};
 
 pub use pid_core::Gain;
 
-/// One coherent fused IMU observation.
+mod estimated;
+pub use estimated::*;
+
+/// Legacy trusted-input fused IMU observation. No estimator eligibility checks.
+/// Prefer the explicit EstimatedBalanceController path for sensor integration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Attitude {
     pub angle_mdeg: i32,
