@@ -40,11 +40,11 @@ pub use gyro_bias::{
 };
 
 pub use estimator::{
-    AttitudeEstimator, AttitudeSnapshot, DroppedSample, EstimatorConfig, EstimatorConfigError,
-    EstimatorFault, EstimatorState, EstimatorTiming, EstimatorUpdate, InitializationRejection,
-    QualifiedGyroBounds, ReferenceStatus, GYRO_ONLY_ERROR_LIMIT_UDEG, GYRO_ONLY_LIMIT_US,
-    INITIALIZATION_MAX_SAMPLES, INITIALIZATION_US, NUMERICAL_STEP_ALLOWANCE_UDEG,
-    RECOVERY_CONFIRM_US, RECOVERY_RAMP_US, REFERENCE_READY_US,
+    AttitudeEstimator, AttitudeSnapshot, ControlEstimate, DroppedSample, EstimatorConfig,
+    EstimatorConfigError, EstimatorFault, EstimatorState, EstimatorTiming, EstimatorUpdate,
+    InitializationRejection, QualifiedGyroBounds, ReferenceStatus, GYRO_ONLY_ERROR_LIMIT_UDEG,
+    GYRO_ONLY_LIMIT_US, INITIALIZATION_MAX_SAMPLES, INITIALIZATION_US,
+    NUMERICAL_STEP_ALLOWANCE_UDEG, RECOVERY_CONFIRM_US, RECOVERY_RAMP_US, REFERENCE_READY_US,
 };
 pub use fusion::{
     FusionAssessment, FusionConfig, FusionError, FusionUpdate, HintPolicy, HintRejection,

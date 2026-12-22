@@ -572,3 +572,70 @@ fn noisy_pitch_motion_tracking_with_actual_jitter() {
         assert!(rms <= 0.4 && peak <= 1.);
     }
 }
+
+fn check_control_projection(e: &AttitudeEstimator, now: u64) {
+    let c = e.control_estimate();
+    let s = e.snapshot();
+    assert_eq!(c.state, s.state);
+    assert_eq!(c.fault, s.fault);
+    assert_eq!(c.sample_time, s.sample_time);
+    assert_eq!(c.up_q30, s.up_q30);
+    assert_eq!(c.upright_hemisphere, s.upright_hemisphere);
+    assert_eq!(c.pitch_and_rate, s.pitch_and_rate);
+    assert_eq!(c.reference_ready, s.reference_ready);
+    assert_eq!(c.gyro_only_budget_available, s.gyro_only_budget_available);
+    for age in [0, 499, 5000, u64::MAX] {
+        assert_eq!(
+            c.is_fresh(SampleTime::from_us(now), age),
+            s.is_fresh(SampleTime::from_us(now), age)
+        );
+    }
+}
+
+#[test]
+fn lightweight_control_projection_matches_full_snapshot_all_states() {
+    assert!(core::mem::size_of::<ControlEstimate>() <= 64);
+    for bounds in [None, Some((0, 0)), Some((2000, 100_000))] {
+        let mut e = estimator(config(bounds));
+        check_control_projection(&e, 0);
+        e.begin_initialization(assert_immobile());
+        for t in (0..=200_000).step_by(5000) {
+            e.initialize_sample(&good(t), Immobility::Maintained);
+            check_control_projection(&e, t);
+        }
+        for t in (205_000..=400_000).step_by(5000) {
+            e.update(&good(t));
+            check_control_projection(&e, t);
+        }
+        // Episode, intermittent recovery, full ramp then another loss.
+        for t in (405_000..=1_200_000).step_by(5000) {
+            let s = if t < 500_000 || t == 535_000 || t >= 1_100_000 {
+                bad(t)
+            } else {
+                good(t)
+            };
+            e.update(&s);
+            check_control_projection(&e, t);
+        }
+        e.update(&good(0));
+        check_control_projection(&e, 0);
+        e.reset();
+        check_control_projection(&e, 1_200_000);
+    }
+    for f in [[1_000_000, 0, 0], [0, 0, -1_000_000]] {
+        let mut e = estimator(config(None));
+        e.begin_initialization(assert_immobile());
+        for t in (0..=200_000).step_by(5000) {
+            e.initialize_sample(&sample(t, f, [0; 3]), Immobility::Maintained);
+        }
+        check_control_projection(&e, 200_000);
+        if f[2] == 0 {
+            assert_eq!(
+                e.control_estimate().pitch_and_rate,
+                Some(Err(PitchError::NearSingularity))
+            );
+        } else {
+            assert_eq!(e.control_estimate().upright_hemisphere, Some(false));
+        }
+    }
+}

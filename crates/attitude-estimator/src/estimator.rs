@@ -245,6 +245,33 @@ impl AttitudeSnapshot {
     }
 }
 
+/// Minimal control-facing projection of the last accepted Q40 estimate.
+/// Includes geometry for lateral/hemisphere checks, but not calibration,
+/// raw gyro, confidence diagnostics or recovery counters. All fields are
+/// derived from the same accepted timestamp. No motor authorization.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ControlEstimate {
+    pub state: EstimatorState,
+    pub fault: Option<EstimatorFault>,
+    pub sample_time: Option<SampleTime>,
+    pub up_q30: Option<[i32; 3]>,
+    pub upright_hemisphere: Option<bool>,
+    pub pitch_and_rate: Option<Result<(i32, i32), PitchError>>,
+    pub reference_ready: bool,
+    pub gyro_only_budget_available: bool,
+}
+
+impl ControlEstimate {
+    /// Identical freshness contract to the full diagnostic snapshot.
+    pub fn is_fresh(&self, now: SampleTime, max_age_us: u64) -> bool {
+        matches!(self.state, EstimatorState::Valid | EstimatorState::GyroOnly)
+            && self
+                .sample_time
+                .and_then(|t| now.elapsed_since(t))
+                .is_some_and(|age| age <= max_age_us)
+    }
+}
+
 /// Allocation-free estimator. Initialization must be explicitly started and
 /// asserted stationary for every sample. ATT-08 owns controller eligibility.
 pub struct AttitudeEstimator {
@@ -441,7 +468,7 @@ impl AttitudeEstimator {
         if let Some(fault) = self.fault {
             return EstimatorUpdate::Fault(fault);
         }
-        let Some(old) = self.accepted else {
+        let Some(old) = self.accepted.as_ref() else {
             return EstimatorUpdate::NotReady;
         };
         let now = sample.sample_time;
@@ -493,7 +520,7 @@ impl AttitudeEstimator {
                 Err(e) => return self.fail(EstimatorFault::Fusion(e)),
             }
         };
-        let raw = assessment.map_or(0, |a| a.raw_score_q16());
+        let raw = assessment.as_ref().map_or(0, |a| a.raw_score_ref());
         let good = raw >= MIN_REFERENCE_SCORE_Q16;
         // Transactional locals: rejected updates do not advance accepted data
         // or lifecycle timers. Keep an existing episode until requalification.
@@ -544,8 +571,8 @@ impl AttitudeEstimator {
         } else {
             NORM_SCORE_FULL_Q16
         };
-        let (up, effective, reference, hint) = if let Some(a) = assessment {
-            let correction = match a.correct(scheduled) {
+        let (up, effective, reference, hint) = if let Some(a) = assessment.as_ref() {
+            let correction = match a.correct_borrowed(scheduled) {
                 Ok(c) => c,
                 Err(e) => return self.fail(EstimatorFault::Fusion(e)),
             };
@@ -588,10 +615,43 @@ impl AttitudeEstimator {
         EstimatorUpdate::Accepted(next)
     }
 
-    /// Compute output only on request (one shared lateral root, one CORDIC).
-    /// The caller should request once per accepted control update.
+    /// Lightweight output for every accepted real-time control update.
+    /// Computes fresh pitch and projected gyro rate once, sharing the
+    /// lateral root. It never advances timestamps or uses an older angle.
+    /// A retained Invalid projection is diagnostic only; callers must
+    /// enforce all ATT-08 control authorization conditions.
+    pub fn control_estimate(&self) -> ControlEstimate {
+        let a = self.accepted.as_ref();
+        let time = a.map(|v| v.time);
+        let reference_ready = self.state == EstimatorState::Valid
+            && time
+                .zip(self.ready_since)
+                .and_then(|(t, s)| t.elapsed_since(s))
+                .is_some_and(|elapsed| elapsed >= REFERENCE_READY_US);
+        let gyro_only_budget_available = self.state == EstimatorState::GyroOnly
+            && self.config.qualified_gyro_bounds.is_some()
+            && time.zip(self.episode).is_some_and(|(t, e)| {
+                t.elapsed_since(e.origin)
+                    .is_some_and(|elapsed| elapsed < GYRO_ONLY_LIMIT_US)
+                    && e.charged_udeg < GYRO_ONLY_ERROR_LIMIT_UDEG
+            });
+        ControlEstimate {
+            state: self.state,
+            fault: self.fault,
+            sample_time: time,
+            up_q30: a.map(|v| v.up.q30()),
+            upright_hemisphere: a.map(|v| v.up.upright_hemisphere()),
+            pitch_and_rate: a.map(|v| v.up.pitch_and_rate(v.gyro)),
+            reference_ready,
+            gyro_only_budget_available,
+        }
+    }
+
+    /// Full diagnostic snapshot, including calibration and counters. For
+    /// the real-time control cycle use control_estimate() instead. Both
+    /// methods project the current accepted state, never a cached angle.
     pub fn snapshot(&self) -> AttitudeSnapshot {
-        let a = self.accepted;
+        let a = self.accepted.as_ref();
         let time = a.map(|v| v.time);
         let elapsed = |start: Option<SampleTime>| {
             time.zip(start)

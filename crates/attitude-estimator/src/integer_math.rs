@@ -62,6 +62,61 @@ pub(super) fn round_series_term(value: i128, k: u64) -> i64 {
     }
 }
 
+/// Round (axis*2^40)/norm, nearest ties away, for three admitted components.
+/// Compute one shared reciprocal using two narrow quotients, then obtain
+/// each exact rounded quotient with at most two remainder corrections.
+///
+/// Precondition: |axis| <= 1.42*2^40, |axis| <= norm, 0 < norm < 2^42.
+/// For the production domain norm >= 2^39, R=floor(2^80/norm) fits u64.
+/// R is formed in base 2^20 without a wide division. For a=|axis|,
+/// q=floor((a*R+2^39)/2^40) underestimates the desired nearest quotient by
+/// at most two: the unrounded difference is < a/2^40 <= 1.42.
+/// Comparing the remainder of (a*2^40+floor(norm/2)) to norm recovers
+/// the exact quotient. Small defensive/test vectors use the original exact
+/// two-digit quotient, avoiding a reciprocal that could exceed u64.
+pub(super) fn normalize_q40_components(axes: [i64; 3], norm: u64) -> [i64; 3] {
+    debug_assert!(norm > 0 && norm < (1_u64 << 42));
+    debug_assert!(axes
+        .iter()
+        .all(|v| v.unsigned_abs() <= norm && v.unsigned_abs() <= ((1_u64 << 40) * 142 / 100)));
+    if norm < (1_u64 << 39) {
+        return axes.map(|axis| normalize_small(axis, norm));
+    }
+    const HIGH_NUMERATOR: u64 = 1_u64 << 60;
+    let high = HIGH_NUMERATOR / norm;
+    let rem = HIGH_NUMERATOR - high * norm;
+    let low = (rem << 20) / norm;
+    let reciprocal = (high << 20) + low;
+    let divisor = u128::from(norm);
+    axes.map(|axis| {
+        let a = u128::from(axis.unsigned_abs());
+        let guess = (a * u128::from(reciprocal) + (1_u128 << 39)) >> 40;
+        let remainder = (a << 40) + u128::from(norm / 2) - guess * divisor;
+        // Exact correction (0, 1 or 2); no loop or division.
+        let correction = u128::from(remainder >= divisor) + u128::from(remainder >= 2 * divisor);
+        debug_assert!(remainder < 3 * divisor);
+        let magnitude = (guess + correction) as i64;
+        if axis < 0 {
+            -magnitude
+        } else {
+            magnitude
+        }
+    })
+}
+
+fn normalize_small(axis: i64, norm: u64) -> i64 {
+    let n = axis.unsigned_abs() << 20;
+    let high = n / norm;
+    let residual = (n - high * norm) << 20;
+    let low = (residual + norm / 2) / norm;
+    let magnitude = ((high << 20) + low) as i64;
+    if axis < 0 {
+        -magnitude
+    } else {
+        magnitude
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +258,59 @@ mod tests {
                     legacy_round(n, i128::from(k) << 40)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn shared_reciprocal_normalization_matches_wide_oracle() {
+        let scale = 1_i128 << 40;
+        let mut seed = 0xe7d2_a8b3_58d4_1239;
+        let max_axis = ((1_u64 << 40) * 142 / 100) as i64;
+        for i in 0..400_000 {
+            // Include the small-denominator fallback and production domains.
+            let norm = if i % 4 == 0 {
+                1 + next(&mut seed) % ((1_u64 << 39) - 1)
+            } else {
+                (1_u64 << 39) + next(&mut seed) % ((1_u64 << 42) - (1_u64 << 39))
+            };
+            let limit = norm.min(max_axis as u64);
+            let axes =
+                core::array::from_fn(|_| (next(&mut seed) % (2 * limit + 1)) as i64 - limit as i64);
+            let expected =
+                axes.map(|axis| legacy_round(i128::from(axis) * scale, i128::from(norm)) as i64);
+            assert_eq!(
+                normalize_q40_components(axes, norm),
+                expected,
+                "norm={norm}, axes={axes:?}"
+            );
+        }
+        // Independent fixtures covering correction 0, 1, 2 and both signs.
+        // Quotient calculated by integer arithmetic in a separate Python oracle.
+        for (axis, norm, expected) in [
+            (247_559_453_086, 3_809_743_411_921, 71_446_936_920),
+            (538_052_153_944, 1_160_599_852_766, 509_731_754_835),
+            (1_519_258_485_547, 3_272_943_953_605, 510_379_155_322),
+            (1, 2, 549_755_813_888),
+            (1, 3, 366_503_875_925),
+        ] {
+            assert_eq!(
+                normalize_q40_components([axis, -axis, 0], norm),
+                [expected, -expected, 0]
+            );
+        }
+        for norm in [
+            (1_u64 << 39) - 1,
+            1_u64 << 39,
+            (1_u64 << 39) + 1,
+            1_u64 << 40,
+            (1_u64 << 42) - 1,
+        ] {
+            let axis = norm.min(max_axis as u64) as i64;
+            let axes = [axis, -axis, 1];
+            assert_eq!(
+                normalize_q40_components(axes, norm),
+                axes.map(|a| legacy_round(i128::from(a) * scale, i128::from(norm)) as i64)
+            );
         }
     }
 }

@@ -6,7 +6,7 @@
 //! norm-only heuristic for later fusion. UpDirection also exposes pure ATT-05
 //! numerical propagation independently of reference construction.
 
-use crate::integer_math::{sqrt_floor_q40, sqrt_floor_u64};
+use crate::integer_math::{normalize_q40_components, sqrt_floor_q40, sqrt_floor_u64};
 use crate::{
     BodySample, BodySpecificForce, Corrected, SampleTime, MAX_CORRECTED_SPECIFIC_FORCE_UG,
 };
@@ -89,7 +89,7 @@ impl UpDirection {
         }
         let microdegrees = cordic_atan2_nonnegative_x(-x, lateral);
         // Nearest mdeg, ties away from zero. CORDIC result fits i32.
-        Ok(div_round(i128::from(microdegrees), 1_000) as i32)
+        Ok(microdegrees_to_mdeg(microdegrees))
     }
 
     /// Pitch and projected gyro rate in (mdeg, mdeg/s), sharing the lateral
@@ -104,7 +104,7 @@ impl UpDirection {
             return Err(PitchError::NearSingularity);
         }
         let microdegrees = cordic_atan2_nonnegative_x(-x, lateral);
-        let pitch = div_round(i128::from(microdegrees), 1_000) as i32;
+        let pitch = microdegrees_to_mdeg(microdegrees);
         // |numerator| <= 2 * 2e6 * 2^40 < i64::MAX. No wide division.
         let [_, wy, wz] = angular_velocity.mdeg_s().map(i64::from);
         let numerator = wy * z - wz * y;
@@ -216,13 +216,25 @@ pub(super) fn square(value: i64) -> u128 {
 }
 
 // Denominator is positive and all products are bounded by <2^82 here.
-pub(super) fn div_round(numerator: i128, denominator: i128) -> i128 {
+#[cfg(test)]
+fn div_round(numerator: i128, denominator: i128) -> i128 {
     let quotient = numerator / denominator;
     let remainder = numerator % denominator;
     if remainder.unsigned_abs() * 2 >= denominator as u128 {
         quotient + if numerator < 0 { -1 } else { 1 }
     } else {
         quotient
+    }
+}
+
+// CORDIC angles have magnitude <=90e6 microdegrees. Round once using a
+// narrow positive quotient; exact signed ties away from zero.
+fn microdegrees_to_mdeg(value: i64) -> i32 {
+    let magnitude = ((value.unsigned_abs() + 500) / 1000) as i32;
+    if value < 0 {
+        -magnitude
+    } else {
+        magnitude
     }
 }
 
@@ -253,9 +265,7 @@ fn normalize_physical(axes: [i32; 3]) -> UpDirection {
     let shift = 39 - (31 - max.leading_zeros());
     let scaled = axes.map(|axis| i64::from(axis) << shift);
     let norm = sqrt_floor_q40(scaled.iter().map(|&axis| square(axis)).sum());
-    UpDirection(
-        scaled.map(|axis| div_round(i128::from(axis) * i128::from(Q40_ONE), norm as i128) as i64),
-    )
+    UpDirection(normalize_q40_components(scaled, norm))
 }
 
 fn norm_score(norm_ug: u32) -> u32 {
@@ -448,6 +458,41 @@ mod tests {
                     assert!(u.0.iter().all(|v| v.unsigned_abs() <= Q40_ONE as u64));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn narrow_pitch_rounding_matches_wide_oracle() {
+        for v in [
+            -90_000_000_i64,
+            -89_999_500,
+            -1500,
+            -501,
+            -500,
+            -499,
+            -1,
+            0,
+            1,
+            499,
+            500,
+            501,
+            1500,
+            89_999_500,
+            90_000_000,
+        ] {
+            assert_eq!(
+                microdegrees_to_mdeg(v),
+                div_round(i128::from(v), 1000) as i32
+            );
+        }
+        let mut seed = 7_u64;
+        for _ in 0..100_000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let v = ((seed >> 32) % 180_000_001) as i64 - 90_000_000;
+            assert_eq!(
+                microdegrees_to_mdeg(v),
+                div_round(i128::from(v), 1000) as i32
+            );
         }
     }
 }

@@ -389,3 +389,43 @@ must also check geometry, freshness, physical qualifications and controller
 limits, and own the motor fault latch. No neural or motor code is executed
 here. Final integrated timing and cold-cache behavior still require target
 measurement; the 250 us budget is unchanged.
+
+## ATT-07-OPT — Exact hot-path arithmetic and control projection
+
+The real-time consumer should call `update` and then `control_estimate` once
+for the accepted update. `ControlEstimate` exposes the same timestamp,
+state/fault, Q30 geometry, hemisphere, fresh pitch/projected gyro rate
+and conditional reference/budget flags as the full diagnostic snapshot.
+No previous angle is reused and no update is skipped. It does not contain
+calibration, raw gyro, confidence diagnostics or recovery counters;
+`snapshot` remains available for diagnostics and `calibration()` for
+configuration inspection. Both projections have the same freshness and
+non-authorization contracts. Requesting both in one cycle incurs both
+projections; include such work in the integrated timing assessment if used.
+The lifecycle, thresholds, recovery policy and qualified error allocations
+are unchanged in this optimization.
+
+The angular increment uses the exact identity C=19*D+190098069,
+D=1000000000, where C=19190098069. For a=abs(rate)*dt<=20e9,
+round(a*C/D)=19*a+floor((a*190098069+D/2)/D).
+The residual product fits u64; restore the sign once. No wide division.
+
+For physical, predicted and blended normalization, the same exact rounded
+Q40 quotient is computed with one shared reciprocal R=floor(2^80/norm)
+when norm>=2^39. Two base-2^20 digits yield R using two u64 divisions and
+retained remainder. For a=abs(axis)<=1.42*2^40 and a<=norm, the estimate
+floor((a*R+2^39)/2^40) is at most two below
+floor((a*2^40+floor(norm/2))/norm). Compare the exact widened residual
+against norm and 2*norm to recover the exact quotient. Restore the sign;
+all intermediates fit u128, and no wide division is needed. Small norms
+outside the normal scaled domain use the previous exact two-digit
+division per component. The physical and scaled integer square-root floors,
+the fifth-order series, the Q40 state and all rounding contracts are unchanged.
+Final microdegree-to-mdeg rounding uses a narrow signed quotient.
+
+Target remeasurement must time update + fresh control projection, including
+the same input conversion, numerical work, state checks and output geometry,
+with identical scenarios and cache pressure. Also report update + full
+snapshot as a diagnostic comparison. The 250 us budget is unchanged;
+cold-start handling and actual integrated scheduling remain open gates.
+No IRAM placement or target-specific API has been introduced in the crate.

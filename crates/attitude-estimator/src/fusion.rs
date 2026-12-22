@@ -2,7 +2,7 @@
 //! Lifecycle/recovery and effective-score scheduling belong to the supervisor.
 
 use crate::accel_reference::{norm_deviation_score, square, Q40_ONE};
-use crate::integer_math::{round_series_term, sqrt_floor_q40};
+use crate::integer_math::{normalize_q40_components, round_series_term, sqrt_floor_q40};
 use crate::{
     AccelReference, AccelReferenceError, AccelerationAid, AccelerationSource, BodySample,
     Corrected, UpDirection, MAX_INTERVAL_DOMAIN_US, MIN_INTERVAL_DOMAIN_US, NORM_SCORE_FULL_Q16,
@@ -176,23 +176,33 @@ pub struct FusionAssessment {
 }
 
 impl FusionAssessment {
+    #[inline]
     pub const fn reference(self) -> Result<AccelReference, AccelReferenceError> {
         self.reference
     }
 
+    #[inline]
     pub const fn hint_status(self) -> HintStatus {
         self.hint_status
     }
 
+    #[inline]
     pub const fn norm_score_q16(self) -> u32 {
         self.norm_score_q16
     }
 
+    #[inline]
     pub const fn innovation_score_q16(self) -> u32 {
         self.innovation_score_q16
     }
 
+    #[inline]
     pub fn raw_score_q16(self) -> u32 {
+        self.raw_score_ref()
+    }
+
+    #[inline]
+    pub(super) fn raw_score_ref(&self) -> u32 {
         self.norm_score_q16.min(self.innovation_score_q16)
     }
 
@@ -200,11 +210,21 @@ impl FusionAssessment {
     /// Cap it by raw confidence. Raw score below half scale always gives
     /// zero correction and returns the predicted direction bit-for-bit.
     /// This does not implement recovery confirmation or a gyro-only timer.
+    #[inline]
     pub fn correct(self, scheduled_score_q16: u32) -> Result<FusionUpdate, FusionError> {
+        self.correct_borrowed(scheduled_score_q16)
+    }
+
+    // Preserve the public by-value interface while allowing the stateful
+    // hot path to avoid passing a second copy of the large assessment.
+    pub(super) fn correct_borrowed(
+        &self,
+        scheduled_score_q16: u32,
+    ) -> Result<FusionUpdate, FusionError> {
         if scheduled_score_q16 > NORM_SCORE_FULL_Q16 {
             return Err(FusionError::EffectiveScoreOutOfRange);
         }
-        let raw = self.raw_score_q16();
+        let raw = self.raw_score_ref();
         let effective = if raw < MIN_REFERENCE_SCORE_Q16 {
             0
         } else {
@@ -306,9 +326,8 @@ fn select_reference(
 
 // The convex combination is bounded per-axis by Q40_ONE. Its norm is
 // nonzero because confidence gates exclude antipodal references.
-// Compute the exact rounded normalization quotient in two base-2^20
-// digits, retaining the remainder between digits. No wide division:
-// each numerator fits u64 (<2^62), norm <=sqrt(3)*2^40.
+// The exact shared normalization kernel preserves the old two-digit
+// rounding contract; no wide division is used.
 fn normalize_blend(p: [i64; 3]) -> Result<UpDirection, FusionError> {
     if p.iter().any(|v| v.unsigned_abs() > Q40_ONE as u64) {
         return Err(FusionError::InvalidDirection);
@@ -317,20 +336,7 @@ fn normalize_blend(p: [i64; 3]) -> Result<UpDirection, FusionError> {
     if norm == 0 {
         return Err(FusionError::InvalidDirection);
     }
-    Ok(UpDirection(p.map(|axis| normalize_component(axis, norm))))
-}
-
-fn normalize_component(axis: i64, norm: u64) -> i64 {
-    let n = axis.unsigned_abs() << 20;
-    let high = n / norm;
-    let residual = (n % norm) << 20;
-    let low = (residual + norm / 2) / norm;
-    let magnitude = ((high << 20) + low) as i64;
-    if axis < 0 {
-        -magnitude
-    } else {
-        magnitude
-    }
+    Ok(UpDirection(normalize_q40_components(p, norm)))
 }
 
 #[cfg(test)]

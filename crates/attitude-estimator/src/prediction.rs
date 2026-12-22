@@ -4,15 +4,15 @@
 //! admitted interval and the current corrected body-frame gyro (zero-order
 //! hold over the preceding interval).
 
-use crate::accel_reference::{div_round, square, Q40_ONE};
-use crate::integer_math::{round_series_term, sqrt_floor_q40};
+use crate::accel_reference::{square, Q40_ONE};
+use crate::integer_math::{normalize_q40_components, round_series_term, sqrt_floor_q40};
 use crate::{
     BodyAngularVelocity, Corrected, MAX_CORRECTED_ANGULAR_RATE_NORM_MDEG_S, MAX_INTERVAL_DOMAIN_US,
     MIN_INTERVAL_DOMAIN_US,
 };
 
-const RAD_PER_DEG_Q40: i128 = 19_190_098_069;
-const RATE_TIME_DENOMINATOR: i128 = 1_000_000_000;
+const RAD_PER_DEG_Q40: u64 = 19_190_098_069;
+const RATE_TIME_DENOMINATOR: u64 = 1_000_000_000;
 const MAX_PREDICTED_COMPONENT: i64 = Q40_ONE * 142 / 100;
 
 /// Rejected numerical prediction; none of these errors authorizes control.
@@ -71,11 +71,19 @@ fn displacement_q40(rate: [i32; 3], dt_us: u32) -> [i64; 3] {
     // Each numerator <= 2e6*10,000*19,190,098,069 < 2^69.
     // Corrected vector norm <= 2e6 => |d| <=20 degrees + Q40 rounding,
     // hence |d| < 0.35*2^40 and narrowing to i64 is safe.
+    // C = 19*D + 190,098,069, D=1e9. With a=|rate|*dt <=20e9,
+    // a*(C%D) <=3.802e18 <2^62. Integer part a*(C/D) is exact;
+    // round only the remainder product, then restore sign.
     rate.map(|axis| {
-        div_round(
-            i128::from(axis) * i128::from(dt_us) * RAD_PER_DEG_Q40,
-            RATE_TIME_DENOMINATOR,
-        ) as i64
+        let a = u64::from(axis.unsigned_abs()) * u64::from(dt_us);
+        let magnitude = a * (RAD_PER_DEG_Q40 / RATE_TIME_DENOMINATOR)
+            + (a * (RAD_PER_DEG_Q40 % RATE_TIME_DENOMINATOR) + RATE_TIME_DENOMINATOR / 2)
+                / RATE_TIME_DENOMINATOR;
+        if axis < 0 {
+            -(magnitude as i64)
+        } else {
+            magnitude as i64
+        }
     })
 }
 
@@ -116,7 +124,7 @@ fn normalize_predicted(p: [i64; 3]) -> Result<[i64; 3], PredictionError> {
     }
     // Integer sqrt >= max |component|, so normalized magnitude <=2^40.
     // Products <2^81; signed nearest rounding, ties away from zero.
-    Ok(p.map(|axis| div_round(i128::from(axis) * i128::from(Q40_ONE), norm as i128) as i64))
+    Ok(normalize_q40_components(p, norm))
 }
 
 #[cfg(test)]
@@ -266,5 +274,47 @@ mod tests {
                 Err(PredictionError::InvalidDirection)
             );
         }
+    }
+
+    #[test]
+    fn decomposed_displacement_matches_wide_oracle() {
+        let mut seed = 42_u64;
+        for i in 0..300_000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let dt = if i % 3 == 0 {
+                500
+            } else if i % 3 == 1 {
+                10_000
+            } else {
+                500 + (seed % 9501) as u32
+            };
+            let rate = core::array::from_fn(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                ((seed >> 32) % 4_000_001) as i32 - 2_000_000
+            });
+            let expected = rate.map(|a| {
+                nearest(
+                    i128::from(a) * i128::from(dt) * 19_190_098_069,
+                    1_000_000_000,
+                ) as i64
+            });
+            assert_eq!(displacement_q40(rate, dt), expected);
+        }
+        for dt in [500, 501, 2404, 9999, 10000] {
+            for rate in [-2_000_000, -1_999_999, -1, 0, 1, 1_999_999, 2_000_000] {
+                assert_eq!(
+                    displacement_q40([rate; 3], dt),
+                    [nearest(
+                        i128::from(rate) * i128::from(dt) * 19_190_098_069,
+                        1_000_000_000
+                    ) as i64; 3]
+                );
+            }
+        }
+        // Exact half-tie: a=500,000,000 since C is coprime to 1e9.
+        assert_eq!(
+            displacement_q40([50000, -50000, 0], 10000),
+            [9_595_049_035, -9_595_049_035, 0]
+        );
     }
 }
