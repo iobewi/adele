@@ -32,7 +32,7 @@ fn schedule(hz: u32) -> Schedule {
         seed: 56,
     }
 }
-fn adapter(max_age_us: u64) -> Adapter {
+fn adapter(max_age_us: u64, allow: bool) -> Adapter {
     Adapter::new(
         0,
         Config {
@@ -45,12 +45,16 @@ fn adapter(max_age_us: u64) -> Adapter {
             max_interval_us: 5000,
             motor_sign: 1,
         },
-        EstimatorConfig::default(),
+        EstimatorConfig {
+            qualified_gyro_bounds: allow
+                .then(|| attitude_estimator::QualifiedGyroBounds::new(0, 0).unwrap()),
+            ..Default::default()
+        },
         Calibration::IDENTITY,
         Mounting::IDENTITY,
         EstimatePolicy {
             max_abs_lateral_up_q30: 1 << 28,
-            allow_qualified_gyro_only: false,
+            allow_qualified_gyro_only: allow,
         },
         None,
     )
@@ -68,7 +72,10 @@ fn advance(a: &mut Adapter, at: u64) -> Vec<Event> {
     panic!("event queue made no progress");
 }
 fn ready(hz: u32, max_age_us: u64) -> (Adapter, u64) {
-    let mut a = adapter(max_age_us);
+    ready_policy(hz, max_age_us, false)
+}
+fn ready_policy(hz: u32, max_age_us: u64, allow: bool) -> (Adapter, u64) {
+    let mut a = adapter(max_age_us, allow);
     a.begin_initialization(ImmobilizationAssertion::caller_asserts_physical_immobilization())
         .unwrap();
     let calendar = schedule(hz);
@@ -265,4 +272,47 @@ fn t1_actual_sensor_pipeline_and_equal_time_order() {
         .unwrap();
     assert!(acquired < delivered);
     assert!(events.contains(&Event::Applied(VelocityCommand::ZERO)));
+}
+
+#[test]
+fn t1_external_inhibit_suppresses_successful_busy_call() {
+    let (mut a, index) = ready(416, 7000);
+    let (at, latency) = schedule(416).at(index).unwrap();
+    advance(&mut a, at);
+    a.acquire(observation(at), latency, false).unwrap();
+    let entry = at + latency.delivery_ns;
+    advance(&mut a, entry);
+    assert!(a
+        .inhibit_at(entry + 50_000)
+        .unwrap()
+        .contains(&Event::Inhibited(Fault::ExternalInhibit)));
+    assert!(a.snapshot().is_none());
+    let log = advance(&mut a, entry + latency.completion_ns);
+    assert!(log.contains(&Event::Suppressed(at)));
+    assert_eq!(a.fault(), Some(Fault::ExternalInhibit));
+    assert_eq!(a.demand(), None);
+}
+
+#[test]
+fn t1_actual_gyro_only_episode_deadline() {
+    let (mut a, mut index) = ready_policy(416, 7000, true);
+    let origin_us = schedule(416).at(index - 1).unwrap().0 / 1000;
+    let expiry = (origin_us + attitude_estimator::GYRO_ONLY_LIMIT_US) * 1000;
+    loop {
+        let (at, latency) = schedule(416).at(index).unwrap();
+        let finish = at + latency.delivery_ns + latency.completion_ns;
+        if finish >= expiry { break; }
+        advance(&mut a, at);
+        let mut o = observation(at);
+        o.accel_ug[0].saturated = true;
+        a.acquire(o, latency, false).unwrap();
+        advance(&mut a, finish);
+        assert!(a.fault().is_none());
+        index += 1;
+    }
+    assert_eq!(a.watchdog_deadline_ns().unwrap(), Some(expiry));
+    advance(&mut a, expiry - 1);
+    assert_eq!(a.fault(), None);
+    assert!(advance(&mut a, expiry).contains(&Event::Inhibited(Fault::Watchdog)));
+    assert_eq!(a.demand(), None);
 }

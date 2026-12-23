@@ -338,6 +338,18 @@ impl Adapter {
         events
     }
 
+    /// Physically terminate at the next boundary (or an earlier physical
+    /// event) before any equal-time callback or command can be published.
+    pub fn inhibit_at(&mut self, at: u64) -> Result<Vec<Event>, Fault> {
+        if at < self.now_ns || self.next_event_ns()?.is_some_and(|t| t < at) {
+            return Err(Fault::Time);
+        }
+        self.now_ns = at;
+        let mut events = self.inhibit();
+        events.extend(self.advance_to(at)?);
+        Ok(events)
+    }
+
     fn start(&mut self, events: &mut Vec<Event>) -> Result<(), Fault> {
         if self.pending.is_some() || self.fault.is_some() {
             return Ok(());
