@@ -386,7 +386,10 @@ fn r1_m14_long_transport_preserves_each_authorized_command() {
             }
         }
         let (last, latency) = schedule(416).at(index + 19).unwrap();
-        for e in advance(&mut a, last + latency.delivery_ns + latency.completion_ns + delay) {
+        for e in advance(
+            &mut a,
+            last + latency.delivery_ns + latency.completion_ns + delay,
+        ) {
             if let Event::Applied(v) = e {
                 observed.push(v);
             }
@@ -473,17 +476,35 @@ fn r1_m16_pipeline_ramp_and_discontinuity() {
     use balance_sim::sensor_clock::ClockedSensor;
     let calendar = schedule(1000);
     let zero = Ideal::default();
-    let left = Ideal { accel_m_s2: [1.0, 0.0, 0.0], ..zero };
-    let right = Ideal { gyro_rad_s: [0.0, 1.0, 0.0], ..left };
+    let left = Ideal {
+        accel_m_s2: [1.0, 0.0, 0.0],
+        ..zero
+    };
+    let right = Ideal {
+        gyro_rad_s: [0.0, 1.0, 0.0],
+        ..left
+    };
     let mut cfg = SensorConfig::nominal(13);
     cfg.gyro.filter_tau_s = None;
     let sensor = ClockedSensor::new(cfg, 0, 1, zero).unwrap();
     let mut a = adapter(7000, false);
     let mut pipeline = Pipeline::new(sensor, calendar, 1).unwrap();
-    let (o, _) = pipeline.advance_to(&mut a, 1_000_000, left, right, false).unwrap();
+    let (o, _) = pipeline
+        .advance_to(&mut a, 1_000_000, left, right, false)
+        .unwrap();
     let o = o.unwrap();
     let r = std::f64::consts::TAU * 200.0 * 0.001;
     let ramp = 1.0 - (1.0 - (-r).exp()) / r;
-    assert_eq!(o.accel_ug[0], Quantizer::ACCEL_4G.quantize(ramp * 1_000_000.0 / STANDARD_GRAVITY_M_S2, Domain::Accel).unwrap());
-    assert_eq!(o.gyro_mdeg_s[1], Quantizer::GYRO_500_DPS.quantize(180_000.0 / std::f64::consts::PI, Domain::Gyro).unwrap());
+    assert_eq!(
+        o.accel_ug[0],
+        Quantizer::ACCEL_4G
+            .quantize(ramp * 1_000_000.0 / STANDARD_GRAVITY_M_S2, Domain::Accel)
+            .unwrap()
+    );
+    assert_eq!(
+        o.gyro_mdeg_s[1],
+        Quantizer::GYRO_500_DPS
+            .quantize(180_000.0 / std::f64::consts::PI, Domain::Gyro)
+            .unwrap()
+    );
 }

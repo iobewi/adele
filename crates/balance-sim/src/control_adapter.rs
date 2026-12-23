@@ -414,7 +414,10 @@ impl Adapter {
                     self.latch(Fault::QueueBudget, events);
                 } else {
                     self.transport.insert(
-                        (add(self.now_ns, pending.transport_ns)?, pending.acquisition_ns),
+                        (
+                            add(self.now_ns, pending.transport_ns)?,
+                            pending.acquisition_ns,
+                        ),
                         command,
                     );
                 }
@@ -496,7 +499,8 @@ impl Adapter {
             .first_key_value()
             .is_some_and(|(key, _)| key.0 == at)
         {
-            let ((_, acquisition_ns), command) = self.transport.pop_first().expect("checked transport");
+            let ((_, acquisition_ns), command) =
+                self.transport.pop_first().expect("checked transport");
             if self.fault.is_some() || self.last_applied.is_some_and(|t| t >= acquisition_ns) {
                 events.push(Event::Suppressed(acquisition_ns));
             } else if at / 1000 - acquisition_ns / 1000 > self.max_age_us {

@@ -677,9 +677,15 @@ fn r1_m16_clocked_brownian_sqrt_and_upper_code_bound() {
     let zero = Ideal::default();
     let mut fast = ClockedSensor::new(cfg, 0, 1000, zero).unwrap();
     let mut slow = ClockedSensor::new(cfg, 0, 250, zero).unwrap();
-    fast.advance_to(1_000_000, zero, Interpolation::Hold).unwrap();
-    slow.advance_to(4_000_000, zero, Interpolation::Hold).unwrap();
-    close(slow.analog_si().accel_m_s2[0], 2.0 * fast.analog_si().accel_m_s2[0], 1e-14);
+    fast.advance_to(1_000_000, zero, Interpolation::Hold)
+        .unwrap();
+    slow.advance_to(4_000_000, zero, Interpolation::Hold)
+        .unwrap();
+    close(
+        slow.analog_si().accel_m_s2[0],
+        2.0 * fast.analog_si().accel_m_s2[0],
+        1e-14,
+    );
     cfg.accel.quantizer.max_code = 0;
     assert_eq!(Sensor::new(cfg, 0, zero), Err(Error::InvalidConfiguration));
 }
