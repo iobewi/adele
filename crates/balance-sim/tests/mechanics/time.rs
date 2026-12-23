@@ -543,6 +543,56 @@ fn drive_executes_step_edges_only_after_previous_interval() {
 }
 
 #[test]
+fn slewed_drive_executes_final_edge_at_zero_rate_unless_inhibited() {
+    let model = Mechanics::new(f1()).unwrap();
+    let motor = motor();
+    let loads = ExternalLoads::default();
+    let l = Limits::default();
+    for sign in [-1, 1] {
+        let mut drive = balance_sim::drive::Drive::synchronized_slewed(
+            &model,
+            &motor,
+            State::default(),
+            0,
+            15_000,
+            1000.0 * motor.step_increment_rad(),
+        )
+        .unwrap();
+        drive.authorize(true, sign * 100).unwrap();
+        let first = drive
+            .advance_to(&model, &motor, 100_000_000, loads, l)
+            .unwrap();
+        assert!(first.termination.is_none());
+        // The signed area under the triangular rate profile is ten steps.
+        drive.authorize(true, 0).unwrap();
+        let before = drive
+            .advance_to(&model, &motor, 199_999_999, loads, l)
+            .unwrap();
+        assert!(before.termination.is_none());
+        assert_eq!(drive.count(), i64::from(sign) * 9);
+        let mut inhibited = drive;
+        let stopped = inhibited
+            .advance_to_inhibit(&model, &motor, 200_000_000, loads, l)
+            .unwrap();
+        assert_eq!(stopped.step_edges, 0);
+        assert_eq!(inhibited.count(), i64::from(sign) * 9);
+        let at = drive
+            .advance_to(&model, &motor, 200_000_000, loads, l)
+            .unwrap();
+        assert!(at.termination.is_none());
+        assert_eq!(at.step_edges, 1);
+        assert_eq!(drive.count(), i64::from(sign) * 10);
+        assert_eq!(drive.rate_steps_s(), 0.0);
+        let held = drive
+            .advance_to(&model, &motor, 300_000_000, loads, l)
+            .unwrap();
+        assert!(held.termination.is_none());
+        assert_eq!(held.step_edges, 0);
+        assert_eq!(drive.count(), i64::from(sign) * 10);
+    }
+}
+
+#[test]
 fn slewed_drive_has_no_instantaneous_rate_jump() {
     let model = Mechanics::new(f1()).unwrap();
     let motor = motor();

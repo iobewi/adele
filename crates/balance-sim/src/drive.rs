@@ -344,8 +344,10 @@ impl Drive {
                 let phase = report.sample.motors.ok_or(Error::NonfiniteCalculation)?[0].phase;
                 next.tracker.observe(boundary, phase)?;
             } else if let Some(edge) = next.clock.advance_to(boundary)? {
-                let rate = next.clock.rate() * motor.step_increment_rad();
-                next.phase.step(edge.direction, next.enabled, rate)?;
+                // The clock has already authorized the edge by integrating
+                // signed phase, including edges exactly at a zero-rate knot.
+                // The post-knot rate is the next interval's motor input.
+                next.phase.apply_executed_step(edge.direction, next.enabled)?;
                 report.step_edges += 1;
                 report.sample = next.plant(model, motor, loads).evaluate(next.state)?;
                 let phase = report.sample.motors.ok_or(Error::NonfiniteCalculation)?[0].phase;

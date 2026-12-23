@@ -150,11 +150,16 @@ impl PulsePhase {
     /// Apply exactly one externally authorized event. No pulse on disabled
     /// driver or zero rate; rejection leaves phase and count unchanged.
     pub fn step(&mut self, direction: i8, enabled: bool, rate_rad_s: f64) -> Result<(), Error> {
-        if !enabled
-            || !rate_rad_s.is_finite()
-            || !matches!(direction, -1 | 1)
-            || rate_rad_s * f64::from(direction) <= 0.0
-        {
+        if !rate_rad_s.is_finite() || rate_rad_s * f64::from(direction) <= 0.0 {
+            return Err(Error::InvalidCommand);
+        }
+        self.apply_executed_step(direction, enabled)
+    }
+
+    /// Only for an edge already authorized by the causal STEP clock. Its
+    /// accumulated phase may reach an integer exactly at a zero-rate knot.
+    pub(crate) fn apply_executed_step(&mut self, direction: i8, enabled: bool) -> Result<(), Error> {
+        if !enabled || !matches!(direction, -1 | 1) {
             return Err(Error::InvalidCommand);
         }
         let next = self
