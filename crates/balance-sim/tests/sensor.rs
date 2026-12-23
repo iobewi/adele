@@ -643,7 +643,10 @@ fn sim06_different_physical_mount_offsets_same_observation_prefix() {
     use balance_sim::sensor_clock::ClockedSensor;
     let a = fixture([1, 2, 3], [0.0, 0.0, 0.05], G);
     let b = fixture([1, 2, 3], [0.02, -0.01, 0.25], G);
-    let truth = Kinematics { pitch_rad: 0.03, ..Default::default() };
+    let truth = Kinematics {
+        pitch_rad: 0.03,
+        ..Default::default()
+    };
     let ia = forward(&a, truth).unwrap();
     let ib = forward(&b, truth).unwrap();
     assert_eq!(ia, ib);
@@ -653,6 +656,9 @@ fn sim06_different_physical_mount_offsets_same_observation_prefix() {
         let t = sa.next_noise_ns().unwrap();
         sa.advance_to(t, ia, Interpolation::Linear).unwrap();
         sb.advance_to(t, ib, Interpolation::Linear).unwrap();
-        assert_eq!(inertial_sample(sa.acquire().unwrap()), inertial_sample(sb.acquire().unwrap()));
+        assert_eq!(
+            inertial_sample(sa.acquire().unwrap()),
+            inertial_sample(sb.acquire().unwrap())
+        );
     }
 }

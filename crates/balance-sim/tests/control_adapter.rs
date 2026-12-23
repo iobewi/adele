@@ -255,8 +255,14 @@ fn t1_actual_sensor_pipeline_and_equal_time_order() {
         events.extend(log);
     }
     assert_eq!(actual.unwrap().acquisition_ns, acquisition);
-    let acquired = events.iter().position(|v| *v == Event::Acquired(acquisition)).unwrap();
-    let delivered = events.iter().position(|v| *v == Event::Delivered(acquisition)).unwrap();
+    let acquired = events
+        .iter()
+        .position(|v| *v == Event::Acquired(acquisition))
+        .unwrap();
+    let delivered = events
+        .iter()
+        .position(|v| *v == Event::Delivered(acquisition))
+        .unwrap();
     assert!(acquired < delivered);
     assert!(events.contains(&Event::Applied(VelocityCommand::ZERO)));
 }

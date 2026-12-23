@@ -422,9 +422,7 @@ impl Adapter {
             return Err(Fault::Time);
         }
         if let Some((observation, latency, _)) = acquisition {
-            if observation.acquisition_ns != at
-                || self.last_acquisition.is_some_and(|t| t >= at)
-            {
+            if observation.acquisition_ns != at || self.last_acquisition.is_some_and(|t| t >= at) {
                 return Err(Fault::Time);
             }
             if latency.projection_ns > latency.completion_ns {
@@ -433,7 +431,10 @@ impl Adapter {
             if self.delivery.len() + self.waiting.len() >= QUEUE_LIMIT {
                 return Err(Fault::QueueBudget);
             }
-            add(add(add(at, latency.delivery_ns)?, latency.completion_ns)?, latency.transport_ns)?;
+            add(
+                add(add(at, latency.delivery_ns)?, latency.completion_ns)?,
+                latency.transport_ns,
+            )?;
         }
         self.now_ns = at;
         let mut events = Vec::new();

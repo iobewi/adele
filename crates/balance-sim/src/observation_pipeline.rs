@@ -62,7 +62,10 @@ impl Pipeline {
         if adapter.time_ns() != self.sensor.time_ns() {
             return Err(Error::Time);
         }
-        Ok(self.sensor.next_noise_ns()?.min(self.schedule.at(self.next_index)?.0)
+        Ok(self
+            .sensor
+            .next_noise_ns()?
+            .min(self.schedule.at(self.next_index)?.0)
             .min(adapter.next_event_ns()?.unwrap_or(u64::MAX)))
     }
 
@@ -95,12 +98,15 @@ impl Pipeline {
             None
         };
         let index = if acquisition.is_some() {
-            self.next_index.checked_add(1).ok_or(clock::Error::Overflow)?
+            self.next_index
+                .checked_add(1)
+                .ok_or(clock::Error::Overflow)?
         } else {
             self.next_index
         };
         self.schedule.at(index)?;
-        let events = adapter.advance_boundary(at, acquisition.map(|obs| (obs, latency, missing)))?;
+        let events =
+            adapter.advance_boundary(at, acquisition.map(|obs| (obs, latency, missing)))?;
         self.sensor = next;
         self.next_index = index;
         Ok((acquisition.filter(|_| !missing), events))
