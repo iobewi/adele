@@ -61,7 +61,9 @@ fn near(actual: f64, expected: f64, tolerance: f64) {
 #[test]
 fn m1_upright_equilibrium() {
     let model = Mechanics::new(f1()).unwrap();
-    let result = model.validate_initial(State::default(), Loads::default()).unwrap();
+    let result = model
+        .validate_initial(State::default(), Loads::default())
+        .unwrap();
     near(result.axle_acceleration_m_s2, 0.0, 1e-12);
     near(result.pitch_acceleration_rad_s2, 0.0, 1e-12);
     near(result.contact.normal_n, 2.5 * 9.80665, 1e-12);
@@ -173,12 +175,15 @@ fn m2_seeded_newton_euler_body_and_wheels() {
                 - params.rolling_resistance_n.value
                     * (v / params.rolling_smoothing_m_s.value).tanh();
             let qtheta = -params.pitch_damping_nm_s_rad.value * omega;
-            let tau = loads.motor_torque_nm
-                - params.relative_damping_nm_s_rad.value * (v / r - omega);
+            let tau =
+                loads.motor_torque_nm - params.relative_damping_nm_s_rad.value * (v / r - omega);
             for check in [
                 residual(m * (xdd + z * tdd - p * omega * omega), rx),
                 residual(m * (-p * tdd - z * omega * omega), rz - m * g),
-                residual(i * tdd, -z * rx + p * rz - tau + qtheta + loads.body_moment_nm),
+                residual(
+                    i * tdd,
+                    -z * rx + p * rz - tau + qtheta + loads.body_moment_nm,
+                ),
                 residual(jw * xdd / r, tau - r * h + r * qx),
             ] {
                 max_residual = max_residual.max(check);
@@ -196,8 +201,7 @@ fn m2_seeded_newton_euler_body_and_wheels() {
             near(result.mass.b_kg_m, m * z, 1e-12);
             near(result.mass.c_kg_m2, i + m * (a * a + l * l), 1e-12);
             assert!(
-                result.mass.a_kg * result.mass.c_kg_m2
-                    - result.mass.b_kg_m * result.mass.b_kg_m
+                result.mass.a_kg * result.mass.c_kg_m2 - result.mass.b_kg_m * result.mass.b_kg_m
                     > 0.0
             );
             near(result.com_acceleration_m_s2[0], rx / m, 1e-10);
@@ -288,7 +292,10 @@ fn rejects_invalid_parameters_and_provenance() {
         for value in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let mut params = f1();
             *field(&mut params) = q(value);
-            assert!(matches!(Mechanics::new(params), Err(Error::InvalidParameter(_))));
+            assert!(matches!(
+                Mechanics::new(params),
+                Err(Error::InvalidParameter(_))
+            ));
         }
     }
     let nonnegative_fields: [Field; 5] = [
@@ -302,13 +309,19 @@ fn rejects_invalid_parameters_and_provenance() {
         for value in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let mut params = f1();
             *field(&mut params) = q(value);
-            assert!(matches!(Mechanics::new(params), Err(Error::InvalidParameter(_))));
+            assert!(matches!(
+                Mechanics::new(params),
+                Err(Error::InvalidParameter(_))
+            ));
         }
     }
     for (lower, upper) in [(3.0, 4.0), (3.0, 1.0), (f64::NAN, 4.0)] {
         let mut params = f1();
         params.body_mass_kg.provenance = Provenance::AssumedInterval { lower, upper };
-        assert!(matches!(Mechanics::new(params), Err(Error::InvalidParameter(_))));
+        assert!(matches!(
+            Mechanics::new(params),
+            Err(Error::InvalidParameter(_))
+        ));
     }
     let mut params = f1();
     params.body_mass_kg.provenance = Provenance::AssumedInterval {
@@ -319,19 +332,34 @@ fn rejects_invalid_parameters_and_provenance() {
 
     let mut params = f1();
     params.body_vertices_m.clear();
-    assert!(matches!(Mechanics::new(params), Err(Error::InvalidGeometry)));
+    assert!(matches!(
+        Mechanics::new(params),
+        Err(Error::InvalidGeometry)
+    ));
     let mut params = f1();
     params.body_vertices_m[0][0] = q(f64::NAN);
-    assert!(matches!(Mechanics::new(params), Err(Error::InvalidParameter(_))));
+    assert!(matches!(
+        Mechanics::new(params),
+        Err(Error::InvalidParameter(_))
+    ));
     let mut params = f1();
     params.imu_offset_m[1] = q(f64::INFINITY);
-    assert!(matches!(Mechanics::new(params), Err(Error::InvalidParameter(_))));
+    assert!(matches!(
+        Mechanics::new(params),
+        Err(Error::InvalidParameter(_))
+    ));
     let mut params = f1();
     params.com_forward_m = q(f64::NAN);
-    assert!(matches!(Mechanics::new(params), Err(Error::InvalidParameter(_))));
+    assert!(matches!(
+        Mechanics::new(params),
+        Err(Error::InvalidParameter(_))
+    ));
     let mut params = f1();
     params.pitch_guard_rad = Some(q(4.0));
-    assert!(matches!(Mechanics::new(params), Err(Error::InvalidParameter(_))));
+    assert!(matches!(
+        Mechanics::new(params),
+        Err(Error::InvalidParameter(_))
+    ));
 }
 
 #[test]
@@ -339,7 +367,10 @@ fn rejects_invalid_mount_and_ill_conditioned_mass() {
     for axes in [[1, 2, -3], [1, 1, 3], [0, 2, 3], [i8::MIN, 2, 3]] {
         let mut params = f1();
         params.imu_mounting.sensor_axes_in_body = axes;
-        assert!(matches!(Mechanics::new(params), Err(Error::InvalidMounting)));
+        assert!(matches!(
+            Mechanics::new(params),
+            Err(Error::InvalidMounting)
+        ));
     }
     let mut params = f1();
     params.imu_mounting.sensor_axes_in_body = [2, -1, 3];
@@ -364,19 +395,46 @@ fn rejects_invalid_mount_and_ill_conditioned_mass() {
 fn rejects_nonfinite_state_loads_and_runtime_overflow() {
     let model = Mechanics::new(f1()).unwrap();
     for state in [
-        State { position_m: f64::NAN, ..State::default() },
-        State { pitch_rad: f64::INFINITY, ..State::default() },
-        State { velocity_m_s: f64::NEG_INFINITY, ..State::default() },
-        State { pitch_rate_rad_s: f64::NAN, ..State::default() },
+        State {
+            position_m: f64::NAN,
+            ..State::default()
+        },
+        State {
+            pitch_rad: f64::INFINITY,
+            ..State::default()
+        },
+        State {
+            velocity_m_s: f64::NEG_INFINITY,
+            ..State::default()
+        },
+        State {
+            pitch_rate_rad_s: f64::NAN,
+            ..State::default()
+        },
     ] {
-        assert_eq!(model.evaluate(state, Loads::default()), Err(Error::NonfiniteState));
+        assert_eq!(
+            model.evaluate(state, Loads::default()),
+            Err(Error::NonfiniteState)
+        );
     }
     for loads in [
-        Loads { motor_torque_nm: f64::NAN, ..Loads::default() },
-        Loads { axle_force_n: f64::INFINITY, ..Loads::default() },
-        Loads { body_moment_nm: f64::NEG_INFINITY, ..Loads::default() },
+        Loads {
+            motor_torque_nm: f64::NAN,
+            ..Loads::default()
+        },
+        Loads {
+            axle_force_n: f64::INFINITY,
+            ..Loads::default()
+        },
+        Loads {
+            body_moment_nm: f64::NEG_INFINITY,
+            ..Loads::default()
+        },
     ] {
-        assert_eq!(model.evaluate(State::default(), loads), Err(Error::NonfiniteLoads));
+        assert_eq!(
+            model.evaluate(State::default(), loads),
+            Err(Error::NonfiniteLoads)
+        );
     }
     let state = State {
         pitch_rate_rad_s: f64::MAX,

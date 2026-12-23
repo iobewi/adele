@@ -90,8 +90,7 @@ impl Mounting {
             matrix[axis - 1][sensor] = i32::from(signed.signum());
         }
         let [a, b, c] = matrix;
-        let determinant = a[0] * (b[1] * c[2] - b[2] * c[1])
-            - a[1] * (b[0] * c[2] - b[2] * c[0])
+        let determinant = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
             + a[2] * (b[0] * c[1] - b[1] * c[0]);
         if determinant != 1 {
             return Err(Error::InvalidMounting);
@@ -244,11 +243,21 @@ impl Mechanics {
         let r = parameters.wheel_radius_m.positive("wheel radius")?;
         parameters.track_width_m.positive("track width")?;
         parameters.gravity_m_s2.positive("gravity")?;
-        parameters.translation_damping_n_s_m.nonnegative("translation damping")?;
-        parameters.pitch_damping_nm_s_rad.nonnegative("pitch damping")?;
-        parameters.relative_damping_nm_s_rad.nonnegative("relative damping")?;
-        parameters.rolling_resistance_n.nonnegative("rolling resistance")?;
-        parameters.rolling_smoothing_m_s.positive("rolling smoothing")?;
+        parameters
+            .translation_damping_n_s_m
+            .nonnegative("translation damping")?;
+        parameters
+            .pitch_damping_nm_s_rad
+            .nonnegative("pitch damping")?;
+        parameters
+            .relative_damping_nm_s_rad
+            .nonnegative("relative damping")?;
+        parameters
+            .rolling_resistance_n
+            .nonnegative("rolling resistance")?;
+        parameters
+            .rolling_smoothing_m_s
+            .positive("rolling smoothing")?;
         parameters.static_friction.nonnegative("friction")?;
         for coordinate in parameters.imu_offset_m {
             coordinate.validate("IMU offset")?;
