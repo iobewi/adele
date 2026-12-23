@@ -52,7 +52,11 @@ impl ClockedSensor {
     }
 
     pub fn next_noise_ns(&self) -> Result<u64, Error> {
-        Ok(periodic_deadline_ns(self.origin_ns, self.next_index, self.noise_hz)?)
+        Ok(periodic_deadline_ns(
+            self.origin_ns,
+            self.next_index,
+            self.noise_hz,
+        )?)
     }
 
     pub const fn time_ns(&self) -> u64 {
@@ -77,7 +81,10 @@ impl ClockedSensor {
         if at == tick {
             next.sensor.renew_random(at - next.last_noise_ns, ideal)?;
             next.last_noise_ns = at;
-            next.next_index = next.next_index.checked_add(1).ok_or(clock::Error::Overflow)?;
+            next.next_index = next
+                .next_index
+                .checked_add(1)
+                .ok_or(clock::Error::Overflow)?;
             next.next_noise_ns()?;
         }
         *self = next;

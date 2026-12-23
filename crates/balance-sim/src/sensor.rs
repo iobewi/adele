@@ -342,7 +342,9 @@ fn mix(mut z: u64) -> u64 {
 
 impl Stream {
     fn new(seed: u64, index: usize) -> Self {
-        Self(mix(mix(seed).wrapping_add(GAMMA.wrapping_mul(index as u64 + 1))))
+        Self(mix(
+            mix(seed).wrapping_add(GAMMA.wrapping_mul(index as u64 + 1))
+        ))
     }
 
     fn next(&mut self) -> u64 {
@@ -488,8 +490,8 @@ impl Channel {
 
     fn renew_random(&mut self, dt: f64, ideal: [f64; 3]) -> Result<(), Error> {
         for i in 0..3 {
-            self.drift[i] += self.drift_stream[i]
-                .normal(self.config.drift_sigma_si_sqrt_s[i].value * dt.sqrt());
+            self.drift[i] +=
+                self.drift_stream[i].normal(self.config.drift_sigma_si_sqrt_s[i].value * dt.sqrt());
         }
         self.draw_noise();
         self.replace(ideal)
@@ -575,8 +577,10 @@ impl Sensor {
         ideal.validate()?;
         let dt = (time_ns - self.time_ns) as f64 / 1e9;
         let mut next = *self;
-        next.accel.advance_held_random(dt, ideal.accel_m_s2, interpolation)?;
-        next.gyro.advance_held_random(dt, ideal.gyro_rad_s, interpolation)?;
+        next.accel
+            .advance_held_random(dt, ideal.accel_m_s2, interpolation)?;
+        next.gyro
+            .advance_held_random(dt, ideal.gyro_rad_s, interpolation)?;
         next.time_ns = time_ns;
         *self = next;
         Ok(())

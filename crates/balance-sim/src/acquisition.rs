@@ -24,8 +24,13 @@ impl Schedule {
         z ^= z >> 31;
         let jitter = ((u128::from(z) * (u128::from(self.delivery_jitter_ns) + 1)) >> 64) as u64;
         let mut latency = self.latency;
-        latency.delivery_ns = latency.delivery_ns.checked_add(jitter).ok_or(clock::Error::Overflow)?;
-        acquisition.checked_add(latency.delivery_ns).ok_or(clock::Error::Overflow)?;
+        latency.delivery_ns = latency
+            .delivery_ns
+            .checked_add(jitter)
+            .ok_or(clock::Error::Overflow)?;
+        acquisition
+            .checked_add(latency.delivery_ns)
+            .ok_or(clock::Error::Overflow)?;
         Ok((acquisition, latency))
     }
 }

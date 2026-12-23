@@ -2,9 +2,9 @@
 //! in a sample. The external gate and the serial production clock are distinct.
 use crate::sensor::{AxisReading, Observation};
 use attitude_estimator::{
-    AccelerationAid, AngularVelocity, Calibration, EstimatorConfig, EstimatorState, EstimatorUpdate,
-    Immobility, ImmobilizationAssertion, InertialSample, Measurement, Mounting, SampleTime,
-    SpecificForce, GYRO_ONLY_LIMIT_US,
+    AccelerationAid, AngularVelocity, Calibration, EstimatorConfig, EstimatorState,
+    EstimatorUpdate, Immobility, ImmobilizationAssertion, InertialSample, Measurement, Mounting,
+    SampleTime, SpecificForce, GYRO_ONLY_LIMIT_US,
 };
 use balance_control::{
     ArmAuthorization, Config, EstimatePolicy, EstimatedBalanceController, EstimatedCycle,
@@ -13,7 +13,10 @@ use balance_control::{
 use pid_core::Limits;
 use std::collections::{BTreeMap, VecDeque};
 
-fn triad<T>(axes: [AxisReading; 3], convert: impl FnOnce([i32; 3]) -> Result<T, attitude_estimator::RepresentationError>) -> Measurement<T> {
+fn triad<T>(
+    axes: [AxisReading; 3],
+    convert: impl FnOnce([i32; 3]) -> Result<T, attitude_estimator::RepresentationError>,
+) -> Measurement<T> {
     if axes.iter().any(|a| a.physical.is_none()) {
         return Measurement::Invalid;
     }
@@ -47,7 +50,12 @@ pub struct Latency {
 
 impl Default for Latency {
     fn default() -> Self {
-        Self { delivery_ns: 350_000, projection_ns: 80_000, completion_ns: 109_000, transport_ns: 541_000 }
+        Self {
+            delivery_ns: 350_000,
+            projection_ns: 80_000,
+            completion_ns: 109_000,
+            transport_ns: 541_000,
+        }
     }
 }
 
@@ -129,25 +137,50 @@ impl Adapter {
     ) -> Result<Self, Fault> {
         let controller = match pid {
             Some((ki, limits)) => EstimatedBalanceController::new_with_pid(
-                config, estimator, calibration, mounting, policy, ki, limits,
+                config,
+                estimator,
+                calibration,
+                mounting,
+                policy,
+                ki,
+                limits,
             ),
-            None => EstimatedBalanceController::new(config, estimator, calibration, mounting, policy),
-        }.map_err(Fault::Production)?;
+            None => {
+                EstimatedBalanceController::new(config, estimator, calibration, mounting, policy)
+            }
+        }
+        .map_err(Fault::Production)?;
         Ok(Self {
-            controller, now_ns: at, max_age_us: config.max_sample_age_us,
-            anchor_us: None, gyro_origin_us: None, fault: None, demand: None,
-            delivery: BTreeMap::new(), waiting: VecDeque::new(), pending: None,
-            transport: None, last_acquisition: None,
+            controller,
+            now_ns: at,
+            max_age_us: config.max_sample_age_us,
+            anchor_us: None,
+            gyro_origin_us: None,
+            fault: None,
+            demand: None,
+            delivery: BTreeMap::new(),
+            waiting: VecDeque::new(),
+            pending: None,
+            transport: None,
+            last_acquisition: None,
         })
     }
 
-    pub const fn time_ns(&self) -> u64 { self.now_ns }
-    pub const fn fault(&self) -> Option<Fault> { self.fault }
+    pub const fn time_ns(&self) -> u64 {
+        self.now_ns
+    }
+    pub const fn fault(&self) -> Option<Fault> {
+        self.fault
+    }
     /// Only returned after completion and transport; None is inhibited.
-    pub const fn demand(&self) -> Option<VelocityCommand> { self.demand }
+    pub const fn demand(&self) -> Option<VelocityCommand> {
+        self.demand
+    }
 
     fn idle(&self) -> Result<(), Fault> {
-        if let Some(fault) = self.fault { return Err(fault); }
+        if let Some(fault) = self.fault {
+            return Err(fault);
+        }
         if self.pending.is_some() || !self.delivery.is_empty() || !self.waiting.is_empty() {
             return Err(Fault::Busy);
         }
@@ -156,18 +189,31 @@ impl Adapter {
 
     /// The caller explicitly asserts synthetic immobilization, never inferred
     /// from a plant truth array by the adapter.
-    pub fn begin_initialization(&mut self, assertion: ImmobilizationAssertion) -> Result<bool, Fault> {
+    pub fn begin_initialization(
+        &mut self,
+        assertion: ImmobilizationAssertion,
+    ) -> Result<bool, Fault> {
         self.idle()?;
         Ok(self.controller.begin_initialization(assertion))
     }
 
-    pub fn initialize_sample(&mut self, observation: Observation, assertion: Immobility) -> Result<EstimatorUpdate, Fault> {
+    pub fn initialize_sample(
+        &mut self,
+        observation: Observation,
+        assertion: Immobility,
+    ) -> Result<EstimatorUpdate, Fault> {
         self.idle()?;
         if observation.acquisition_ns > self.now_ns {
             return Err(Fault::Time);
         }
-        let result = self.controller.initialize_sample(&inertial_sample(observation), assertion, self.now_ns / 1000);
-        if let Err(fault) = result { self.fault = Some(Fault::Production(fault)); }
+        let result = self.controller.initialize_sample(
+            &inertial_sample(observation),
+            assertion,
+            self.now_ns / 1000,
+        );
+        if let Err(fault) = result {
+            self.fault = Some(Fault::Production(fault));
+        }
         result.map_err(Fault::Production)
     }
 
@@ -183,7 +229,11 @@ impl Adapter {
             return Err(Fault::Production(error));
         }
         if !already {
-            self.anchor_us = self.controller.control_estimate().sample_time.map(|t| t.us());
+            self.anchor_us = self
+                .controller
+                .control_estimate()
+                .sample_time
+                .map(|t| t.us());
         }
         Ok(())
     }
@@ -194,27 +244,49 @@ impl Adapter {
     }
 
     pub fn watchdog_deadline_ns(&self) -> Result<Option<u64>, Fault> {
-        if self.fault.is_some() { return Ok(None); }
-        let age = self.anchor_us.map(|t| {
-            add(add(t, self.max_age_us)?, 1)?.checked_mul(1000).ok_or(Fault::Overflow)
-        }).transpose()?;
-        let gyro = self.gyro_origin_us.map(|t| {
-            add(t, GYRO_ONLY_LIMIT_US)?.checked_mul(1000).ok_or(Fault::Overflow)
-        }).transpose()?;
+        if self.fault.is_some() {
+            return Ok(None);
+        }
+        let age = self
+            .anchor_us
+            .map(|t| {
+                add(add(t, self.max_age_us)?, 1)?
+                    .checked_mul(1000)
+                    .ok_or(Fault::Overflow)
+            })
+            .transpose()?;
+        let gyro = self
+            .gyro_origin_us
+            .map(|t| {
+                add(t, GYRO_ONLY_LIMIT_US)?
+                    .checked_mul(1000)
+                    .ok_or(Fault::Overflow)
+            })
+            .transpose()?;
         Ok(age.into_iter().chain(gyro).min())
     }
 
     pub fn next_event_ns(&self) -> Result<Option<u64>, Fault> {
-        Ok(self.watchdog_deadline_ns()?.into_iter()
+        Ok(self
+            .watchdog_deadline_ns()?
+            .into_iter()
             .chain(self.delivery.first_key_value().map(|(key, _)| key.0))
             .chain(self.pending.as_ref().map(|p| p.finish_ns))
-            .chain(self.transport.map(|t| t.0)).min())
+            .chain(self.transport.map(|t| t.0))
+            .min())
     }
 
     /// Queue the actual acquisition at the current time. Missing samples
     /// are explicit and cannot renew demand. Latency may vary by acquisition.
-    pub fn acquire(&mut self, observation: Observation, latency: Latency, missing: bool) -> Result<Option<Event>, Fault> {
-        if observation.acquisition_ns != self.now_ns || self.last_acquisition.is_some_and(|t| t >= self.now_ns) {
+    pub fn acquire(
+        &mut self,
+        observation: Observation,
+        latency: Latency,
+        missing: bool,
+    ) -> Result<Option<Event>, Fault> {
+        if observation.acquisition_ns != self.now_ns
+            || self.last_acquisition.is_some_and(|t| t >= self.now_ns)
+        {
             return Err(Fault::Time);
         }
         if latency.projection_ns > latency.completion_ns {
@@ -226,9 +298,19 @@ impl Adapter {
         let due = add(self.now_ns, latency.delivery_ns)?;
         add(add(due, latency.completion_ns)?, latency.transport_ns)?;
         self.last_acquisition = Some(self.now_ns);
-        if missing { return Ok(Some(Event::Missing(self.now_ns))); }
-        if self.fault.is_some() { return Ok(Some(Event::Suppressed(self.now_ns))); }
-        self.delivery.insert((due, self.now_ns), Ticket { observation, latency });
+        if missing {
+            return Ok(Some(Event::Missing(self.now_ns)));
+        }
+        if self.fault.is_some() {
+            return Ok(Some(Event::Suppressed(self.now_ns)));
+        }
+        self.delivery.insert(
+            (due, self.now_ns),
+            Ticket {
+                observation,
+                latency,
+            },
+        );
         Ok(None)
     }
 
@@ -256,8 +338,12 @@ impl Adapter {
     }
 
     fn start(&mut self, events: &mut Vec<Event>) -> Result<(), Fault> {
-        if self.pending.is_some() || self.fault.is_some() { return Ok(()); }
-        let Some(ticket) = self.waiting.front().copied() else { return Ok(()); };
+        if self.pending.is_some() || self.fault.is_some() {
+            return Ok(());
+        }
+        let Some(ticket) = self.waiting.front().copied() else {
+            return Ok(());
+        };
         let projection = add(self.now_ns, ticket.latency.projection_ns)?;
         let completion = add(self.now_ns, ticket.latency.completion_ns)?;
         add(completion, ticket.latency.transport_ns)?;
@@ -265,24 +351,31 @@ impl Adapter {
         let stamps = [self.now_ns, projection, completion];
         let mut calls = 0_usize;
         events.push(Event::Entry(ticket.observation.acquisition_ns));
-        let result = self.controller.update(&inertial_sample(ticket.observation), || {
-            let time = stamps[calls.min(2)] / 1000;
-            calls += 1;
-            time
-        });
+        let result = self
+            .controller
+            .update(&inertial_sample(ticket.observation), || {
+                let time = stamps[calls.min(2)] / 1000;
+                calls += 1;
+                time
+            });
         // Production may return early at entry/projection. No fake later read.
         let finish_ns = stamps[calls.saturating_sub(1).min(2)];
         let snapshot = self.controller.snapshot();
         let gyro_origin_us = if snapshot.state == EstimatorState::GyroOnly {
             snapshot.gyro_only_elapsed_us.and_then(|elapsed| {
-                snapshot.sample_time.and_then(|t| t.us().checked_sub(elapsed))
+                snapshot
+                    .sample_time
+                    .and_then(|t| t.us().checked_sub(elapsed))
             })
         } else {
             None
         };
         self.pending = Some(Pending {
-            finish_ns, acquisition_ns: ticket.observation.acquisition_ns,
-            result, transport_ns: ticket.latency.transport_ns, gyro_origin_us,
+            finish_ns,
+            acquisition_ns: ticket.observation.acquisition_ns,
+            result,
+            transport_ns: ticket.latency.transport_ns,
+            gyro_origin_us,
         });
         Ok(())
     }
@@ -321,7 +414,11 @@ impl Adapter {
         if self.watchdog_deadline_ns()?.is_some_and(|t| t <= at) {
             self.latch(Fault::Watchdog, &mut events);
         }
-        while self.delivery.first_key_value().is_some_and(|(key, _)| key.0 == at) {
+        while self
+            .delivery
+            .first_key_value()
+            .is_some_and(|(key, _)| key.0 == at)
+        {
             let (_, ticket) = self.delivery.pop_first().expect("checked nonempty");
             events.push(Event::Delivered(ticket.observation.acquisition_ns));
             if self.fault.is_some() {
@@ -337,7 +434,9 @@ impl Adapter {
             if let Err(fault) = self.start(&mut events) {
                 self.latch(fault, &mut events);
             }
-            if self.pending.as_ref().is_none_or(|p| p.finish_ns != at) { break; }
+            if self.pending.as_ref().is_none_or(|p| p.finish_ns != at) {
+                break;
+            }
         }
         if self.transport.is_some_and(|t| t.0 == at) {
             let (_, command) = self.transport.take().expect("checked transport");
@@ -366,7 +465,9 @@ impl Adapter {
     /// Explicit reset discards every pending result and clears the production
     /// lifecycle. Refuse reset while a synchronous call is still in flight.
     pub fn reset(&mut self) -> Result<(), Fault> {
-        if self.pending.is_some() { return Err(Fault::Busy); }
+        if self.pending.is_some() {
+            return Err(Fault::Busy);
+        }
         self.controller.reset();
         self.fault = None;
         self.demand = None;

@@ -2,13 +2,19 @@ use attitude_estimator::{
     AccelerationAid, Calibration, EstimatorConfig, Immobility, ImmobilizationAssertion,
     Measurement, Mounting, SampleTime,
 };
-use balance_control::{ArmAuthorization, Config, EstimatePolicy, EstimatedCycle, EstimatedFault, Gain, VelocityCommand};
+use balance_control::{
+    ArmAuthorization, Config, EstimatePolicy, EstimatedCycle, EstimatedFault, Gain, VelocityCommand,
+};
 use balance_sim::acquisition::Schedule;
 use balance_sim::control_adapter::{inertial_sample, Adapter, Event, Fault, Latency};
 use balance_sim::sensor::{AxisReading, Observation};
 
 fn axis(value: i32) -> AxisReading {
-    AxisReading { raw_code: 0, physical: Some(value), saturated: false }
+    AxisReading {
+        raw_code: 0,
+        physical: Some(value),
+        saturated: false,
+    }
 }
 fn observation(at: u64) -> Observation {
     Observation {
@@ -18,7 +24,13 @@ fn observation(at: u64) -> Observation {
     }
 }
 fn schedule(hz: u32) -> Schedule {
-    Schedule { origin_ns: 0, hz, latency: Latency::default(), delivery_jitter_ns: 0, seed: 56 }
+    Schedule {
+        origin_ns: 0,
+        hz,
+        latency: Latency::default(),
+        delivery_jitter_ns: 0,
+        seed: 56,
+    }
 }
 fn adapter(max_age_us: u64) -> Adapter {
     Adapter::new(
@@ -33,9 +45,16 @@ fn adapter(max_age_us: u64) -> Adapter {
             max_interval_us: 5000,
             motor_sign: 1,
         },
-        EstimatorConfig::default(), Calibration::IDENTITY, Mounting::IDENTITY,
-        EstimatePolicy { max_abs_lateral_up_q30: 1 << 28, allow_qualified_gyro_only: false }, None,
-    ).unwrap()
+        EstimatorConfig::default(),
+        Calibration::IDENTITY,
+        Mounting::IDENTITY,
+        EstimatePolicy {
+            max_abs_lateral_up_q30: 1 << 28,
+            allow_qualified_gyro_only: false,
+        },
+        None,
+    )
+    .unwrap()
 }
 fn advance(a: &mut Adapter, at: u64) -> Vec<Event> {
     let mut result = Vec::new();
@@ -50,15 +69,19 @@ fn advance(a: &mut Adapter, at: u64) -> Vec<Event> {
 }
 fn ready(hz: u32, max_age_us: u64) -> (Adapter, u64) {
     let mut a = adapter(max_age_us);
-    a.begin_initialization(ImmobilizationAssertion::caller_asserts_physical_immobilization()).unwrap();
+    a.begin_initialization(ImmobilizationAssertion::caller_asserts_physical_immobilization())
+        .unwrap();
     let calendar = schedule(hz);
     let mut index = 0;
     loop {
         let (at, _) = calendar.at(index).unwrap();
         advance(&mut a, at);
-        a.initialize_sample(observation(at), Immobility::Maintained).unwrap();
+        a.initialize_sample(observation(at), Immobility::Maintained)
+            .unwrap();
         index += 1;
-        if at >= 200_000_000 { break; }
+        if at >= 200_000_000 {
+            break;
+        }
     }
     loop {
         let (at, latency) = calendar.at(index).unwrap();
@@ -66,9 +89,12 @@ fn ready(hz: u32, max_age_us: u64) -> (Adapter, u64) {
         a.acquire(observation(at), latency, false).unwrap();
         advance(&mut a, at + latency.delivery_ns);
         index += 1;
-        if a.snapshot().unwrap().reference_ready { break; }
+        if a.snapshot().unwrap().reference_ready {
+            break;
+        }
     }
-    a.arm(ArmAuthorization::caller_asserts_runtime_and_physical_qualification()).unwrap();
+    a.arm(ArmAuthorization::caller_asserts_runtime_and_physical_qualification())
+        .unwrap();
     (a, index)
 }
 #[test]
@@ -107,7 +133,11 @@ fn t1_real_lifecycle_first_zero_and_transport() {
         assert!(a.snapshot().is_none());
         assert_eq!(a.demand(), None);
         let finish = entry + latency.completion_ns;
-        assert!(advance(&mut a, finish).contains(&Event::Completed(Ok(EstimatedCycle::Command(VelocityCommand::ZERO)))));
+        assert!(
+            advance(&mut a, finish).contains(&Event::Completed(Ok(EstimatedCycle::Command(
+                VelocityCommand::ZERO
+            ))))
+        );
         assert_eq!(a.demand(), None);
         let applied = finish + latency.transport_ns;
         assert!(advance(&mut a, applied).contains(&Event::Applied(VelocityCommand::ZERO)));
@@ -121,7 +151,12 @@ fn t1_watchdog_during_real_callback_and_missing() {
     let anchor = schedule(416).at(i - 1).unwrap().0 / 1000;
     let expiry = (anchor + 5001) * 1000;
     let entry = expiry - 50_000;
-    let latency = Latency { delivery_ns: entry - at, projection_ns: 40_000, completion_ns: 109_000, transport_ns: 0 };
+    let latency = Latency {
+        delivery_ns: entry - at,
+        projection_ns: 40_000,
+        completion_ns: 109_000,
+        transport_ns: 0,
+    };
     advance(&mut a, at);
     a.acquire(observation(at), latency, false).unwrap();
     advance(&mut a, entry);
@@ -132,17 +167,25 @@ fn t1_watchdog_during_real_callback_and_missing() {
     assert_eq!(a.fault(), Some(Fault::Watchdog));
     assert!(a.snapshot().is_some());
     a.reset().unwrap();
-    assert!(a.arm(ArmAuthorization::caller_asserts_runtime_and_physical_qualification()).is_err());
+    assert!(a
+        .arm(ArmAuthorization::caller_asserts_runtime_and_physical_qualification())
+        .is_err());
     let (mut a, i) = ready(416, 5000);
     let (at, l) = schedule(416).at(i).unwrap();
     advance(&mut a, at);
-    assert_eq!(a.acquire(observation(at), l, true), Ok(Some(Event::Missing(at))));
+    assert_eq!(
+        a.acquire(observation(at), l, true),
+        Ok(Some(Event::Missing(at)))
+    );
     let expiry = (schedule(416).at(i - 1).unwrap().0 / 1000 + 5001) * 1000;
     assert!(advance(&mut a, expiry).contains(&Event::Inhibited(Fault::Watchdog)));
 }
 #[test]
 fn t1_inclusive_production_deadline() {
-    for (duration, expected) in [(250_000, None), (251_000, Some(EstimatedFault::ControlDeadline))] {
+    for (duration, expected) in [
+        (250_000, None),
+        (251_000, Some(EstimatedFault::ControlDeadline)),
+    ] {
         let (mut a, i) = ready(416, 7000);
         let (at, mut latency) = schedule(416).at(i).unwrap();
         latency.completion_ns = duration;
@@ -164,14 +207,23 @@ fn t1_late_transport_and_rejected_interval() {
     let expiry = (at / 1000 + 7001) * 1000;
     assert!(advance(&mut a, expiry).contains(&Event::Inhibited(Fault::Watchdog)));
     assert_eq!(a.demand(), None);
-    assert!(!advance(&mut a, at + latency.delivery_ns + latency.completion_ns + latency.transport_ns)
-        .iter().any(|e| matches!(e, Event::Applied(_))));
+    assert!(!advance(
+        &mut a,
+        at + latency.delivery_ns + latency.completion_ns + latency.transport_ns
+    )
+    .iter()
+    .any(|e| matches!(e, Event::Applied(_))));
     let (mut a, i) = ready(416, 7000);
     let at = schedule(416).at(i - 1).unwrap().0 + 700_000;
     advance(&mut a, at);
-    a.acquire(observation(at), Latency::default(), false).unwrap();
+    a.acquire(observation(at), Latency::default(), false)
+        .unwrap();
     let events = advance(&mut a, at + 1_000_000);
-    assert!(events.contains(&Event::Completed(Ok(EstimatedCycle::Dropped(attitude_estimator::DroppedSample::TooSoon)))));
+    assert!(
+        events.contains(&Event::Completed(Ok(EstimatedCycle::Dropped(
+            attitude_estimator::DroppedSample::TooSoon
+        ))))
+    );
     assert_eq!(a.demand(), None);
     assert_eq!(a.fault(), None);
 }
