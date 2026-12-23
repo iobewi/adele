@@ -34,6 +34,8 @@ pub enum Case {
     Latency1ms,
     Drop(u32),
     DampingMilli(i32),
+    Detent,
+    Friction,
     Passive,
     Pulse(i32),
     LateDelivery,
@@ -55,6 +57,8 @@ impl Case {
             Self::Latency1ms => "latency1ms".into(),
             Self::Drop(n) => format!("drop{n}"),
             Self::DampingMilli(v) => format!("damping-milli{v}"),
+            Self::Detent => "detent".into(),
+            Self::Friction => "friction".into(),
             Self::Passive => "passive".into(),
             Self::Pulse(v) => format!("pulse{v:+}"),
             Self::LateDelivery => "late-delivery".into(),
@@ -133,7 +137,7 @@ pub fn cases(fixture: Fixture) -> Vec<Case> {
     result.extend([-5, -1, 1, 5].map(Case::Pulse));
     if fixture == Fixture::DynamicF6 {
         result.extend([0, 5, 20, 50, 200].map(Case::DampingMilli));
-        result.push(Case::Passive);
+        result.extend([Case::Detent, Case::Friction, Case::Passive]);
     }
     result
 }
@@ -215,10 +219,10 @@ pub(super) fn setup(
         }
         Case::DampingMilli(v) => m.field_damping_nm_s_rad = q(f64::from(v) / 2000.0),
         // Explicit exploratory synthetic values; not measured motor losses.
-        Case::Passive => {
+        Case::Detent | Case::Friction | Case::Passive => {
             m.passive = Some(Passive {
-                detent_nm: q(0.005),
-                friction_nm: q(0.005),
+                detent_nm: q(if case == Case::Friction { 0.0 } else { 0.005 }),
+                friction_nm: q(if case == Case::Detent { 0.0 } else { 0.005 }),
                 phase_rad: q(0.0),
                 smoothing_rad_s: q(0.01),
             })

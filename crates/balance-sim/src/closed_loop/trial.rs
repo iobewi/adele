@@ -859,6 +859,42 @@ mod tests {
     }
 
     #[test]
+    fn sim08_contact_guard_and_late_delivery() {
+        let pd = Gains {
+            kp: Gain::new(1, 1),
+            ki: Gain::new(0, 1),
+            kd: Gain::new(1, 100),
+        };
+        // Negative control to exercise the guard, not a selected gain set.
+        let contact = run_configured(
+            Fixture::DynamicF6,
+            pd,
+            2000,
+            1,
+            3_000_000_000,
+            Case::ContactGuard,
+        )
+        .unwrap();
+        assert_eq!(contact.stop, Stop::Contact);
+        let last = contact.trace.last().unwrap();
+        assert_eq!(last.applied_steps_s, None);
+        assert_eq!(last.executed_steps_s, 0.0);
+        let late = run_robust(
+            Fixture::DynamicF6,
+            2000,
+            1,
+            4_100_000_000,
+            Case::LateDelivery,
+        )
+        .unwrap();
+        assert!(matches!(late.stop, Stop::Control(_)));
+        assert!(late.duration_ns >= PULSE_START_NS);
+        let last = late.trace.last().unwrap();
+        assert_eq!(last.applied_steps_s, None);
+        assert_eq!(last.executed_steps_s, 0.0);
+    }
+
+    #[test]
     fn sim07_replay_observations_and_executed_rate() {
         for (fixture, kp) in [(Fixture::IdealF1, 1_000_000), (Fixture::DynamicF6, 500_000)] {
             let gains = Gains {

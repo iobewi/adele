@@ -69,14 +69,15 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def compress(path):
+def compress(path, keep=False):
     if not path.is_file() or path.stat().st_size == 0:
         return ""
     dest = path.with_suffix(path.suffix + ".gz")
     with path.open("rb") as src, dest.open("wb") as out:
         with gzip.GzipFile(filename="", fileobj=out, mode="wb", mtime=0) as zipped:
             shutil.copyfileobj(src, zipped)
-    path.unlink()
+    if not keep:
+        path.unlink()
     return digest(dest)
 
 
@@ -123,11 +124,17 @@ def main():
                         reference = grid
                         baseline_ok = classification == "TRAJECTORY_PASS"
                     elif case.startswith("pulse") and reference and reference.exists() and grid.exists():
-                        peak, recovery, complete = paired(reference, grid)
-                        if mandatory:
-                            impulse = float(fields[18])
-                            if not (baseline_ok and complete and recovery <= .2 and abs(impulse-int(case[5:])*.1) <= 1e-6):
-                                classification = "TRAJECTORY_FAIL"
+                        try:
+                            peak, recovery, complete = paired(reference, grid)
+                            if mandatory:
+                                impulse = float(fields[18])
+                                settling = int(fields[14])
+                                if not (baseline_ok and complete and recovery <= .2
+                                        and 0 <= settling <= 6_100_000_000
+                                        and abs(impulse-int(case[5:])*.1) <= 1e-6):
+                                    classification = "TRAJECTORY_FAIL"
+                        except (ValueError, IndexError, OSError):
+                            classification = "INCOMPLETE"
                     if case in ("pulse+1", "pulse-1") and (peak == "" or recovery == ""):
                         classification = "INCOMPLETE"
                     if required == "true" and not modal_pass:
@@ -136,14 +143,14 @@ def main():
                         classification = "TRAJECTORY_FAIL"
                         mandatory = True
                     checksum = compress(trace)
-                    grid_hash = "" if case == "matched" else compress(grid)
+                    grid_hash = compress(grid, keep=case == "matched")
                     failed |= (not checksum or classification not in ("TRAJECTORY_PASS", "TRAJECTORY_FAIL")
                                or (mandatory and classification != "TRAJECTORY_PASS" and case != "drop8")
                                or (case == "drop8" and mandatory))
                     writer.writerow([fixture, angle, case, mandatory, classification, modal_pass, peak, recovery, r.stdout.strip(), r.stderr.strip(), checksum, grid_hash])
                     stream.flush()
-                if reference:
-                    compress(reference)
+                if reference and reference.exists():
+                    reference.unlink()
     return int(failed)
 
 

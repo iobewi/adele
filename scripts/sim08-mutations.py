@@ -7,6 +7,8 @@ import tempfile
 
 MUTANTS = (
     ("pulse_suppressed", "src/closed_loop/robustness.rs", "=> n as f64,", "=> 0.0,", "sim08_injection_and_drop_train"),
+    ("physical_pulse_suppressed", "src/closed_loop/trial.rs", "slew_limit_rad_s2: slew,\n            loads,", "slew_limit_rad_s2: slew,\n            loads: ExternalLoads::default(),", "sim08_injection_and_drop_train"),
+    ("late_delivery_suppressed", "src/closed_loop/trial.rs", "Some(9_000_000)", "Some(0)", "sim08_contact_guard_and_late_delivery"),
     ("drops_suppressed", "src/closed_loop/trial.rs", "let missing = due && result.dropped_samples < case.drops();", "let missing = false;", "sim08_injection_and_drop_train"),
 )
 
@@ -21,7 +23,8 @@ def main():
             if source.count(before) != 1:
                 raise RuntimeError(f"{name}: mutation anchor not unique")
             path.write_text(source.replace(before, after))
-            result = subprocess.run(["cargo", "test", "-p", "balance-sim", "--test", "robustness", test], cwd=copy, capture_output=True, text=True)
+            target = ["--lib"] if test == "sim08_contact_guard_and_late_delivery" else ["--test", "robustness"]
+            result = subprocess.run(["cargo", "test", "-p", "balance-sim", *target, test], cwd=copy, capture_output=True, text=True)
             if result.returncode == 0 or "test result: FAILED" not in result.stdout or "running 1 test" not in result.stdout:
                 raise RuntimeError(f"{name}: not killed by assertion\n{result.stdout}\n{result.stderr}")
             print(f"{name}: KILLED")

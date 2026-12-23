@@ -10,7 +10,8 @@ The registered one-factor cases are enumerated by the Rust runner. R1
 required cases are body mass, COM inertia and height individually +/-10%.
 The wider +/-20% sweep, torque, offset, residual X bias, filters, latency,
 slew, F7 and passive losses are stress cases. Passive sensitivity uses
-synthetic 0.005 Nm detent and friction per wheel, phase zero and smoothing
+synthetic 0.005 Nm detent and friction per wheel, separately and combined,
+phase zero and smoothing
 0.01 rad/s; these are not measured values. Single drops and an eight-sample
 missing train start on the first acquisition at/after 4 s from release;
 a 9 ms delivery delay is an additional stress. No retuning.
@@ -39,6 +40,8 @@ coefficients; independent sampled-data modal qualification is required.
 No robustness PASS is asserted by implementation alone. The extra contact
 guard is a diagnostic stress, not a C2 requirement. The regression tests
 are short training-only probes and do not replace the 60 s campaign.
+A PD negative control forces the engineering contact guard; the delayed
+acquisition and missing train test actual terminal inhibition.
 
 ## Remaining independent controls
 
