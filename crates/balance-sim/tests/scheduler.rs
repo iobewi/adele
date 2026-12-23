@@ -119,10 +119,9 @@ fn obsolete_transport_cannot_win_at_same_timestamp_as_new_completion() {
         .unwrap();
     let log = run(&mut scheduler, 4_109_000);
     assert_eq!(scheduler.demand(), Some(2));
-    assert!(!log.iter().any(|event| matches!(
-        event.kind,
-        Kind::Applied { rate_steps_s: 1 }
-    )));
+    assert!(!log
+        .iter()
+        .any(|event| matches!(event.kind, Kind::Applied { rate_steps_s: 1 })));
     assert!(log.iter().any(|event| event.kind == Kind::Suppressed));
 }
 
@@ -184,9 +183,7 @@ fn stale_reordered_sample_is_rejected_at_projection_with_age_fault() {
         )
         .unwrap();
     for time in [3_000_000, 6_000_000, 9_000_000] {
-        scheduler
-            .schedule_observation(time, accepted(2))
-            .unwrap();
+        scheduler.schedule_observation(time, accepted(2)).unwrap();
     }
     let log = run(&mut scheduler, 10_080_000);
     assert!(log.contains(&Event {

@@ -1218,8 +1218,8 @@ fn ideal_motor_accounts_for_passive_reaction_and_rejects_outside_curve() {
         Reaction::IdealTorque { per_wheel_nm, .. } => per_wheel_nm,
         _ => panic!("expected ideal reaction"),
     };
-    let passive_torque = -0.03 * (-200.0_f64 * initial.pitch_rad + 0.4).sin()
-        - 0.005 * (3.0_f64 / 0.05).tanh();
+    let passive_torque =
+        -0.03 * (-200.0_f64 * initial.pitch_rad + 0.4).sin() - 0.005 * (3.0_f64 / 0.05).tanh();
     near(torque(plain) - torque(with), passive_torque, 1e-10);
     let result = advance(plant, initial, 0, 20_000_000, Limits::default()).unwrap();
     near(result.work_j, result.sample.energy_j - with.energy_j, 1e-7);
