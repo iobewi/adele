@@ -145,6 +145,115 @@ fn phase_boundaries_no_implicit_resync() {
     }
 }
 
+// Exact dyadic oracle for the supplied f64 phase, not a second floating
+// division/modulo implementation. For |delta| >= PI and the accepted well
+// domain, both significands and the aligned numerator fit in i128.
+fn exact_well(delta: f64) -> f64 {
+    if delta.abs() < PI {
+        return 0.0;
+    }
+    let parts = |value: f64| {
+        let bits = value.to_bits();
+        let significand = i128::from((bits & ((1_u64 << 52) - 1)) | (1_u64 << 52));
+        let exponent = ((bits >> 52) & 0x7ff) as i32;
+        (significand, exponent)
+    };
+    let (numerator, exp_delta) = parts(delta.abs());
+    let (denominator, exp_tau) = parts(TAU);
+    let shift = exp_delta - exp_tau;
+    let numerator = numerator << shift.max(0);
+    let denominator = denominator << (-shift).max(0);
+    let signed = if delta.is_sign_negative() {
+        -numerator
+    } else {
+        numerator
+    };
+    (2 * signed + denominator).div_euclid(2 * denominator) as f64
+}
+
+#[test]
+fn well_index_f6_stalled_rotor_long_signed_step_trains() {
+    let motor = Motor::new(parameters()).unwrap();
+    // 200 full steps, 16 microsteps and 50 electrical cycles give exactly
+    // 64 pulses per electrical revolution. Check every sample, including
+    // every crossing, against the exact represented phase.
+    for direction in [-1, 1] {
+        let mut phase = motor.synchronized_phase(0.0).unwrap();
+        let mut previous = 0.0;
+        let mut previous_expected = 0.0;
+        let mut crossings = 0;
+        let mut expected_crossings = 0;
+        for pulse in 1..=100_000 {
+            phase.step(direction, true, f64::from(direction)).unwrap();
+            let sample = motor
+                .evaluate(phase.command(true, f64::from(direction)), 0.0, 0.0)
+                .unwrap();
+            let delta = sample.phase.error_electrical_rad;
+            let expected = exact_well(delta);
+            assert_eq!(
+                sample.phase.well, expected,
+                "direction={direction}, pulse={pulse}"
+            );
+            if pulse % 64 == 0 {
+                assert_eq!(
+                    sample.phase.well,
+                    f64::from(direction) * f64::from(pulse / 64)
+                );
+            }
+            if sample.phase.well != previous {
+                crossings += 1;
+            }
+            if expected != previous_expected {
+                expected_crossings += 1;
+            }
+            previous = sample.phase.well;
+            previous_expected = expected;
+        }
+        assert_eq!(crossings, expected_crossings);
+        println!("F6 stalled rotor: direction={direction}, {crossings} well crossings");
+    }
+}
+
+#[test]
+fn well_index_centers_boundaries_and_large_representable_phases() {
+    let mut p = parameters();
+    p.full_steps = 4;
+    let motor = Motor::new(p).unwrap();
+    let check = |delta: f64| {
+        let expected = exact_well(delta);
+        let sample = motor.evaluate(command(delta, 0.0), 0.0, 0.0);
+        if expected.abs() >= (1_u64 << 53) as f64 {
+            assert_eq!(sample, Err(Error::NonfiniteCalculation));
+        } else {
+            assert_eq!(sample.unwrap().phase.well, expected, "delta={delta:.17e}");
+        }
+    };
+    for cycle in -100_000..=100_000 {
+        let center = f64::from(cycle) * TAU;
+        for phase in [center - PI, center, center + PI] {
+            for delta in [phase.next_down(), phase, phase.next_up()] {
+                check(delta);
+            }
+        }
+    }
+    // Exercise the precision limits, not just small cycle counts. The
+    // large-phase cases distinguish fused cancellation from ordinary
+    // multiplication and subtraction.
+    for cycle in [1_u64 << 40, 1 << 48, 1 << 51, 1 << 52, (1 << 53) - 2] {
+        for offset in 0..64 {
+            let center = (cycle - offset) as f64 * TAU;
+            for sign in [-1.0, 1.0] {
+                for phase in [center - PI, center, center + PI] {
+                    let phase = sign * phase;
+                    for delta in [phase.next_down(), phase, phase.next_up()] {
+                        check(delta);
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 #[allow(clippy::manual_clamp)] // Independent piecewise oracle, not the production clamp.
 fn independent_torque_oracle_seeded_grid() {

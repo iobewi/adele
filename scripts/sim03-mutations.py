@@ -45,6 +45,15 @@ mutations = {
         "let angle = state.position_m / radius - state.pitch_rad;",
         "let angle = state.position_m / radius;",
     ),
+    "R1-01 independent quotient and remainder (original defect)": (
+        "let well = (delta / TAU).round();\n        let remainder = (-well).mul_add(TAU, delta);",
+        "let well = (delta / TAU).trunc();\n        let remainder = delta % TAU;",
+    ),
+    "R1-02 unfused phase reduction": (
+        "(-well).mul_add(TAU, delta)",
+        "delta - well * TAU",
+    ),
+    "R1-03 wrong negative half-open boundary": ("remainder < -PI", "remainder <= -PI"),
     "A12 reverse passive friction": (
         "-passive.friction_nm.value",
         "passive.friction_nm.value",

@@ -289,8 +289,10 @@ impl Motor {
         }
         let delta = self.cycles_per_turn * (command.position_rad - rotor_angle_rad);
         let frequency = self.cycles_per_turn * (command.rate_rad_s.abs() / TAU);
-        let well = (delta / TAU).trunc();
-        let remainder = delta % TAU;
+        // Reduce around the same rounded quotient, without a second, independent
+        // modulo operation: cancellation near a cycle center must not create a slip.
+        let well = (delta / TAU).round();
+        let remainder = (-well).mul_add(TAU, delta);
         let well = if remainder >= PI {
             well + 1.0
         } else if remainder < -PI {
