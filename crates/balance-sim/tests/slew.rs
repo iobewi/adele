@@ -67,6 +67,21 @@ fn reversal_hold_and_fractional_knots_are_partition_invariant() {
 }
 
 #[test]
+fn disable_discards_partial_ramp_phase_before_rearm() {
+    let mut clock = SlewClock::new(0, 15_000, 1000.0).unwrap();
+    clock.authorize(100);
+    assert!(advance(&mut clock, 20_000_000, 20_000_000).is_empty());
+    clock.disable();
+    let mut reference = SlewClock::new(20_000_000, 15_000, 1000.0).unwrap();
+    clock.authorize(100);
+    reference.authorize(100);
+    assert_eq!(
+        advance(&mut clock, 200_000_000, 41_000_000),
+        advance(&mut reference, 200_000_000, 41_000_000)
+    );
+}
+
+#[test]
 fn ramp_rejects_skipped_edges_and_decelerates_before_reversal() {
     let mut clock = SlewClock::new(0, 15_000, 1000.0).unwrap();
     clock.authorize(100);

@@ -78,6 +78,23 @@ temporal("anchor at completion", "scheduler", "self.gate.anchor_us = sample_us;"
 temporal("inhibit ignores coincident step", "drive", "if inhibit && boundary == end_ns {", "if false && inhibit && boundary == end_ns {", "mechanics", "time_cases::scheduler_watchdog_precedes_coincident_step")
 temporal("ignore unresolved phase excursion", "integrator", "let excessive = excessive_phase_excursion(result.sample, &trial);", "let excessive = false;", "mechanics", "time_cases::n1_refuses_unresolvable_multiwell_jump")
 
+# Exact independent temporal survivors with deterministic regression witnesses.
+temporal('exact m7: integrator travail non cumule', 'integrator', 'result.work_j += trial.work;', 'result.work_j = trial.work;', 'mechanics', 'time_cases::drive_tracks_internal')
+temporal('exact m7: integrator pas maximal 20 ms admis', 'integrator', 'limits.max_step_ns > 2_000_000', 'limits.max_step_ns > 20_000_000', 'mechanics', 'time_cases::rejects_bad_time_and_budget')
+temporal('exact m7: clock desactivation garde le reste', 'clock', '        self.rate = 0;\n        self.remainder = 0;', '        self.rate = 0;', 'mechanics', 'time_cases::pulse_clock_inhibit')
+temporal('exact m7: clock ecretage negatif omis', 'clock', 'requested.clamp(-self.limit, self.limit)', 'requested.min(self.limit)', 'mechanics', 'time_cases::pulse_clock_inhibit')
+temporal("exact m7: clock saut d'impulsion accepte", 'clock', 'if edge.is_some_and(|next| time_ns > next) {', 'if false {', 'mechanics', 'time_cases::pulse_clock_inhibit')
+temporal('exact m7: clock alerte redatee', 'clock', 'self.warning_since_ns.or(Some(time_ns))', 'Some(time_ns)', 'mechanics', 'time_cases::warning_deadline')
+temporal('exact m7: clock alerte non effacee', 'clock', '} else {\n            None\n        };\n        next.time_ns', '} else {\n            self.warning_since_ns\n        };\n        next.time_ns', 'mechanics', 'time_cases::warning_deadline')
+temporal('exact m7: clock multi-puits compte un', 'clock', 'difference.unsigned_abs())\n                .ok_or(Error::Overflow)?;\n        } else', '1)\n                .ok_or(Error::Overflow)?;\n        } else', 'mechanics', 'time_cases::warning_deadline')
+temporal('exact m7: slew desactivation garde le reste', 'slew', '        self.target = 0;\n        self.remainder = 0;', '        self.target = 0;', 'slew', 'disable_discards')
+temporal('exact m7: drive reprise apres contact', 'drive', '                next.enabled = false;\n                next.stopped = true;\n                break;\n            }\n            if inhibit', '                next.enabled = false;\n                break;\n            }\n            if inhibit', 'mechanics', 'time_cases::drive_tracks_internal')
+temporal('exact m7: drive travail non cumule', 'drive', 'report.work_j += segment.work_j;', 'report.work_j = segment.work_j;', 'mechanics', 'time_cases::drive_tracks_internal')
+temporal('exact m7: drive moteur reste actif apres inhibition', 'drive', '                next.clock.inhibit_at(boundary)?;\n                next.enabled = false;', '                next.clock.inhibit_at(boundary)?;', 'mechanics', 'time_cases::drive_tracks_internal')
+temporal('exact m7: scheduler episode non controle a la fin', 'scheduler', '.and_then(|()| Gate::check_episode(gyro_origin_us, now_us))\n            .and_then', '.and_then', 'scheduler', 'gyro_episode_expires_between')
+temporal('exact m7: scheduler contact non verrouille', 'scheduler', '            next.latch(Fault::Contact, &mut events);\n            *drive = plant;', '            *drive = plant;', 'mechanics', 'time_cases::scheduler_inhibits_unrequested_motion')
+temporal('exact m7: scheduler desactivation sans demande omise', 'scheduler', '        if self.gate.demand.is_none() {\n            plant.authorize(false, 0)?;\n        }', '', 'mechanics', 'time_cases::scheduler_inhibits_unrequested_motion')
+
 failed = []
 with tempfile.TemporaryDirectory(prefix="adele-sim04-mutations-") as directory:
     work = Path(directory) / "workspace"

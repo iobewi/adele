@@ -534,7 +534,13 @@ fn advance_with<'a>(
             }
             result.trials += 1;
             let elapsed = (result.time_ns - start_ns) as f64;
-            let trial = match rk4(&plant_at, result.state, result.sample, elapsed, f64::from(dt)) {
+            let trial = match rk4(
+                &plant_at,
+                result.state,
+                result.sample,
+                elapsed,
+                f64::from(dt),
+            ) {
                 Ok(trial) => trial,
                 Err(Error::Constraint(
                     error @ (constraint::Error::IncompatibleTorque { .. }
@@ -567,8 +573,8 @@ fn advance_with<'a>(
                 }
                 let half = f64::from(dt) * 0.5;
                 result.trials += 1;
-                let pair = rk4(&plant_at, result.state, result.sample, elapsed, half)
-                    .and_then(|first| {
+                let pair =
+                    rk4(&plant_at, result.state, result.sample, elapsed, half).and_then(|first| {
                         result.trials += 1;
                         rk4(&plant_at, first.state, first.end, elapsed + half, half)
                             .map(|second| (first, second))

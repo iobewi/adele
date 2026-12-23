@@ -103,6 +103,29 @@ fn fault_records_each_waiting_observation_discarded() {
 }
 
 #[test]
+fn gyro_episode_expires_between_projection_and_completion() {
+    let mut scheduler = Scheduler::armed(495_000_000, 495_000, Timing::default(), 8).unwrap();
+    scheduler
+        .schedule_observation(
+            499_900_000,
+            Observation {
+                outcome: Outcome::Accepted {
+                    rate_steps_s: 5,
+                    gyro_origin_us: Some(0),
+                },
+                ..accepted(5)
+            },
+        )
+        .unwrap();
+    let log = run(&mut scheduler, 500_009_000);
+    assert!(log.contains(&Event {
+        time_ns: 500_009_000,
+        kind: Kind::Inhibited(Fault::GyroOnlyTimeout),
+    }));
+    assert_eq!(scheduler.demand(), None);
+}
+
+#[test]
 fn deadline_inclusive_and_one_microsecond_late_at_both_stages() {
     for (projection, completion, expected) in [
         (250, 250, None),

@@ -387,6 +387,10 @@ fn rejects_bad_time_and_budget() {
         Err(Error::InvalidLimits)
     ));
     assert!(matches!(
+        advance(p, State::default(), 0, 10, limits(2_000_001)),
+        Err(Error::InvalidLimits)
+    ));
+    assert!(matches!(
         advance(
             p,
             State::default(),
@@ -399,6 +403,43 @@ fn rejects_bad_time_and_budget() {
         ),
         Err(Error::TrialBudget)
     ));
+}
+
+#[test]
+fn pulse_clock_inhibit_clears_fraction_and_negative_rate_is_clipped() {
+    let mut clock = PulseClock::new(0, 1000).unwrap();
+    assert!(clock.authorize(-2000));
+    assert_eq!(clock.rate(), -1000);
+    assert_eq!(clock.next_edge_ns().unwrap(), Some(1_000_000));
+    assert!(clock.advance_to(500_000).unwrap().is_none());
+    clock.disable();
+    clock.authorize(-1000);
+    assert_eq!(clock.next_edge_ns().unwrap(), Some(1_500_000));
+    let before = clock;
+    assert_eq!(
+        clock.advance_to(1_500_001),
+        Err(balance_sim::clock::Error::SkippedEdge)
+    );
+    assert_eq!(clock, before);
+}
+
+#[test]
+fn warning_deadline_is_not_renewed_and_crossing_counts_preserve_magnitude() {
+    let mut tracker = Synchronism::synchronized(0);
+    let phase = |well, warning| PhaseStatus {
+        error_electrical_rad: well * std::f64::consts::TAU,
+        warning,
+        well,
+    };
+    tracker.observe(10, phase(3.0, true)).unwrap();
+    tracker.observe(1000, phase(3.0, true)).unwrap();
+    assert_eq!(tracker.crossings(), [3, 0]);
+    assert_eq!(tracker.warning_deadline_ns().unwrap(), Some(10_000_010));
+    tracker.observe(2000, phase(0.0, false)).unwrap();
+    assert_eq!(tracker.crossings(), [3, 3]);
+    assert_eq!(tracker.warning_deadline_ns().unwrap(), None);
+    tracker.observe(10_000_010, phase(0.0, false)).unwrap();
+    assert!(!tracker.persistent_loss());
 }
 
 #[test]
@@ -700,6 +741,58 @@ fn slewed_drive_executes_final_edge_at_zero_rate_unless_inhibited() {
         assert_eq!(held.step_edges, 0);
         assert_eq!(drive.count(), i64::from(sign) * 10);
     }
+}
+
+#[test]
+fn drive_tracks_internal_well_crossings_work_and_contact_latch() {
+    use balance_sim::drive::Drive;
+    let mut params = f1();
+    params.static_friction = q(1e6);
+    let model = Mechanics::new(params).unwrap();
+    let motor = motor();
+    let no = ExternalLoads::default();
+    let l = Limits::default();
+    let initial = State {
+        velocity_m_s: 1.0,
+        ..State::default()
+    };
+    let mut drive = Drive::synchronized(&model, &motor, initial, 0, 15_000).unwrap();
+    drive.authorize(true, 0).unwrap();
+    let held = drive.advance_to(&model, &motor, 20_000_000, no, l).unwrap();
+    assert_eq!(held.step_edges, 0);
+    assert_eq!(drive.synchronism().crossings(), [0, 3]);
+    near(held.work_j, -6.152295e-2, 1e-7);
+
+    let initial = State {
+        pitch_rad: 0.02,
+        ..State::default()
+    };
+    let mut drive = Drive::synchronized(&model, &motor, initial, 0, 15_000).unwrap();
+    drive.authorize(true, 2000).unwrap();
+    let driven = drive.advance_to(&model, &motor, 20_000_000, no, l).unwrap();
+    assert_eq!(driven.step_edges, 40);
+    near(driven.work_j, 1.561309e-2, 1e-7);
+    let inhibited = drive
+        .advance_to_inhibit(&model, &motor, 20_100_000, no, l)
+        .unwrap();
+    assert_eq!(inhibited.sample.motors.unwrap()[0].available_nm, 0.0);
+
+    let mut params = f1();
+    params.static_friction = q(0.05);
+    let model = Mechanics::new(params).unwrap();
+    let initial = State {
+        pitch_rad: 0.05,
+        ..State::default()
+    };
+    let mut drive = Drive::synchronized(&model, &motor, initial, 0, 15_000).unwrap();
+    let result = drive
+        .advance_to(&model, &motor, 1_000_000_000, no, l)
+        .unwrap();
+    assert!(result.termination.is_some());
+    assert!(drive.authorize(true, 100).is_err());
+    assert!(drive
+        .advance_to(&model, &motor, 1_000_000_001, no, l)
+        .is_err());
 }
 
 #[test]
@@ -1106,6 +1199,37 @@ fn jam_deadline_is_recorded_during_integration_and_survives_segmentation() {
         }
         assert!(monitor.mismatch());
     }
+}
+
+#[test]
+fn scheduler_inhibits_unrequested_motion_and_latches_internal_contact_loss() {
+    use balance_sim::drive::Drive;
+    use balance_sim::scheduler::{Fault, Scheduler, Timing};
+    let mut params = f1();
+    params.static_friction = q(1e6);
+    params.pitch_guard_rad = Some(q(0.4001));
+    let model = Mechanics::new(params).unwrap();
+    let motor = motor();
+    let mut scheduler = Scheduler::armed(0, 0, Timing::default(), 8).unwrap();
+    let mut drive = Drive::synchronized(&model, &motor, State::default(), 0, 15_000).unwrap();
+    drive.authorize(true, 5000).unwrap();
+    scheduler
+        .advance_drive(&mut drive, &model, &motor, 1_000_000, Limits::default())
+        .unwrap();
+    assert_eq!(drive.count(), 0);
+
+    let initial = State {
+        pitch_rad: 0.4,
+        ..State::default()
+    };
+    let mut scheduler = Scheduler::armed(0, 0, Timing::default(), 8).unwrap();
+    let mut drive = Drive::synchronized(&model, &motor, initial, 0, 15_000).unwrap();
+    let end = scheduler.next_event_ns().unwrap().unwrap();
+    let (result, _) = scheduler
+        .advance_drive(&mut drive, &model, &motor, end, Limits::default())
+        .unwrap();
+    assert!(result.termination.is_some());
+    assert_eq!(scheduler.fault(), Some(Fault::Contact));
 }
 
 #[test]
