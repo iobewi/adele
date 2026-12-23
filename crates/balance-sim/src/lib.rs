@@ -7,6 +7,7 @@
 //! The contact constraints are validity conditions, not a collision or slip model.
 
 pub mod clock;
+pub mod constraint;
 pub mod drive;
 pub mod integrator;
 pub mod mechanics;

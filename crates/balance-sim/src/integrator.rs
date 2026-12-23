@@ -2,6 +2,7 @@
 //!
 //! All externally scheduled discontinuities must delimit separate calls.
 //! The caller supplies immutable loads/commands for each such interval.
+use crate::constraint::{self, Mode, Reaction};
 use crate::mechanics::{self, Contact, ContactStatus, Evaluation, Loads, Mechanics, State};
 use crate::motor::{self, Command, ExternalLoads, Motor, YawConstraint};
 
@@ -32,6 +33,7 @@ pub enum Error {
     UnresolvedEvent,
     Mechanics(mechanics::Error),
     Motor(motor::Error),
+    Constraint(constraint::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -54,6 +56,12 @@ impl From<motor::Error> for Error {
     }
 }
 
+impl From<constraint::Error> for Error {
+    fn from(error: constraint::Error) -> Self {
+        Self::Constraint(error)
+    }
+}
+
 /// A constant-input segment of the planar plant. Commands are the authorized
 /// instantaneous field phase and envelope rate, not future requests.
 #[derive(Clone, Copy)]
@@ -69,6 +77,10 @@ pub enum Plant<'a> {
         loads: ExternalLoads,
         yaw: YawConstraint,
     },
+    Constrained {
+        model: &'a Mechanics,
+        mode: Mode<'a>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,6 +89,7 @@ pub struct Point {
     pub energy_j: f64,
     pub power_w: f64,
     pub motors: Option<[motor::Sample; 2]>,
+    pub reaction: Option<Reaction>,
     region: Option<[motor::EventRegion; 2]>,
 }
 
@@ -91,6 +104,7 @@ impl Plant<'_> {
                     power_w: sample.power_w,
                     mechanics: sample,
                     motors: None,
+                    reaction: None,
                     region: None,
                 })
             }
@@ -108,10 +122,31 @@ impl Plant<'_> {
                     energy_j: sample.energy_j,
                     power_w: sample.power_w,
                     motors: Some(sample.wheels),
+                    reaction: None,
                     region: Some([
                         motors[0].event_region(commands[0], rate, sample.wheels[0]),
                         motors[1].event_region(commands[1], rate, sample.wheels[1]),
                     ]),
+                })
+            }
+            Self::Constrained { model, mode } => {
+                let sample = mode.evaluate(model, state)?;
+                let region = if let (Mode::Jam { motor, command, .. }, Some(wheels)) =
+                    (mode, sample.motors)
+                {
+                    Some(wheels.map(|wheel| {
+                        motor.event_region(command, 0.0, wheel)
+                    }))
+                } else {
+                    None
+                };
+                Ok(Point {
+                    mechanics: sample.mechanics,
+                    energy_j: sample.energy_j,
+                    power_w: sample.power_w,
+                    motors: sample.motors,
+                    reaction: Some(sample.reaction),
+                    region,
                 })
             }
         }
@@ -167,6 +202,11 @@ fn state(v: Vector) -> State {
 }
 
 fn derivative(s: State, p: Point) -> Vector {
+    // The external anchor imposes exactly zero axle motion; its computed
+    // acceleration has already passed the numerical constraint residual.
+    if matches!(p.reaction, Some(Reaction::AnchorForceN(_))) {
+        return [0.0, s.pitch_rate_rad_s, 0.0, p.mechanics.pitch_acceleration_rad_s2];
+    }
     [
         s.velocity_m_s,
         s.pitch_rate_rad_s,
@@ -248,7 +288,14 @@ pub fn advance(
     end_ns: u64,
     limits: Limits,
 ) -> Result<Advance, Error> {
-    advance_with(|_| plant, initial, start_ns, end_ns, limits)
+    let plant_at = |elapsed| match plant {
+        Plant::Constrained { model, mode } => Plant::Constrained {
+            model,
+            mode: mode.at_elapsed(elapsed / SECOND_NS),
+        },
+        _ => plant,
+    };
+    advance_with(plant_at, initial, start_ns, end_ns, limits)
 }
 
 /// Interpolate the authorized rate, but never the executed STEP position.

@@ -62,12 +62,52 @@ identification or hardware operation is included.
   the continuous-phase A2 unloaded F6 ramp in both directions. The latter
   is a scalar rotor oracle, not the free planar robot or jam constraint.
 
+## SIM-04c — explicit mechanical constraint fixtures
+
+- The constrained plant uses the qualified mass matrix and the scalar
+  compliance J M^-1 J^T under its existing conditioning guard. Add the
+  computed reaction once to the correct generalized force and reevaluate
+  mechanics; reject nonfinite results or constraint residual beyond
+  1e-10 on a max(1, magnitude) scale. Do not repair incompatible initial
+  velocities or silently project a mechanical state.
+- Anchor: J=(1,0), imposed axle speed and acceleration zero. Supply the
+  computed reaction as a separate external horizontal force at the axle
+  (fixed-pivot fixture). Ground H excludes that external force; this is
+  not a slipping or grounded wheel-contact repair model. Initial axle
+  velocity must be exactly zero.
+- Jam: J=(1/r,-1), imposed relative rotor rate and acceleration zero.
+  Both dynamic motor torques remain evaluated, at the exact prescribed
+  zero relative rate after verifying state compatibility. The fixture
+  reaction is an additional internal wheel/body torque pair; it does no
+  work on the constrained relative coordinate. The axle can still move.
+  JamMonitor implements signed-command magnitude >=1 rad/s, actual
+  speed magnitude <0.01 rad/s and uninterrupted >=10 ms persistence,
+  latched as a fixture diagnostic. The caller must split at threshold
+  changes and schedule its deadline; automatic transport/scheduler
+  integration remains open.
+- Ideal: common-mode prescribed relative rate and constant acceleration
+  segment, rate evaluated at each RK stage. Require an enabled driver,
+  configured slew limit, normalized rate <=15000 STEP/s, state-speed
+  compatibility and both supplied torque envelopes. Separate passive
+  torque from the required per-wheel electromagnetic reaction; reject
+  infeasible demand instead of clipping the reaction or forcing speed.
+  No synthetic dynamic phase is emitted, advanced or resynchronized.
+  An infeasible intermediate stage produces a transactional integration
+  error, not a purported feasible trajectory; exact feasibility event
+  localization remains open.
+- All three use the existing contact classifier. The separate anchor
+  fixture is not a contact model for the hanging pendulum N2.
+- Analytic F1 projected equations independently check signs, reaction,
+  power, motion and integrated work; explicit tests reject inconsistent
+  velocity, acceleration, disabled ideal driver and infeasible torque.
+
 ## Remaining before SIM-04 qualification
 
 - Complete and independently demonstrate M3/M5 event roots, N1 nonsmooth
   accuracy and stiffness/high-rate stress, N2 separate hanging pendulum,
-  ideal feasible velocity/anchored/jam constraints, full dynamic A2 and
-  independent slew-rate qualification, timed warning transitions and exact
+  full independent constraint qualification and feasibility event roots,
+  full dynamic A2 and independent slew-rate qualification, timed warning
+  transitions and exact
   persistence event emission, T1 scheduler/deadline/independent watchdog
   queues. No controller adapter or IMU model is implemented.
 - Explicit numerical event safety for crossing-and-return, including
