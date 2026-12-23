@@ -911,28 +911,49 @@ fn scheduler_watchdog_precedes_coincident_step_on_actual_drive() {
     use balance_sim::scheduler::{Fault, Observation, Outcome, Scheduler, Timing};
     let model = Mechanics::new(f1()).unwrap();
     let motor = motor();
-    let mut drive = balance_sim::drive::Drive::synchronized(
-        &model, &motor, State::default(), 0, 15_000
-    ).unwrap();
-    let timing = Timing { min_interval_us: 1000, max_interval_us: 1000, max_age_us: 1000 };
+    let mut drive =
+        balance_sim::drive::Drive::synchronized(&model, &motor, State::default(), 0, 15_000)
+            .unwrap();
+    let timing = Timing {
+        min_interval_us: 1000,
+        max_interval_us: 1000,
+        max_age_us: 1000,
+    };
     let mut scheduler = Scheduler::armed(0, 0, timing, 16).unwrap();
-    scheduler.schedule_observation(1_000_000, Observation {
-        delivery_delay_ns: 0, projection_delay_ns: 0, completion_delay_ns: 0,
-        transport_delay_ns: 1000, outcome: Outcome::Accepted { rate_steps_s: 1000, gyro_origin_us: None },
-    }).unwrap();
+    scheduler
+        .schedule_observation(
+            1_000_000,
+            Observation {
+                delivery_delay_ns: 0,
+                projection_delay_ns: 0,
+                completion_delay_ns: 0,
+                transport_delay_ns: 1000,
+                outcome: Outcome::Accepted {
+                    rate_steps_s: 1000,
+                    gyro_origin_us: None,
+                },
+            },
+        )
+        .unwrap();
     for at in [1_000_000, 1_001_000, 2_000_999] {
-        let (report, _) = scheduler.advance_drive(&mut drive, &model, &motor, at, limits(100_000)).unwrap();
+        let (report, _) = scheduler
+            .advance_drive(&mut drive, &model, &motor, at, limits(100_000))
+            .unwrap();
         assert_eq!(report.step_edges, 0);
         assert!(report.termination.is_none());
     }
     assert_eq!(drive.rate_steps_s(), 1000.0);
     assert_eq!(scheduler.next_event_ns().unwrap(), Some(2_001_000));
-    let (report, _) = scheduler.advance_drive(&mut drive, &model, &motor, 2_001_000, limits(100_000)).unwrap();
+    let (report, _) = scheduler
+        .advance_drive(&mut drive, &model, &motor, 2_001_000, limits(100_000))
+        .unwrap();
     assert_eq!(scheduler.fault(), Some(Fault::StaleEstimate));
     assert_eq!(drive.count(), 0);
     assert_eq!(drive.rate_steps_s(), 0.0);
     assert_eq!(report.step_edges, 0);
     assert_eq!(report.sample.motors.unwrap()[0].electromagnetic_nm, 0.0);
-    scheduler.advance_drive(&mut drive, &model, &motor, 3_000_000, limits(100_000)).unwrap();
+    scheduler
+        .advance_drive(&mut drive, &model, &motor, 3_000_000, limits(100_000))
+        .unwrap();
     assert_eq!(drive.count(), 0);
 }

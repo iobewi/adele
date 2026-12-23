@@ -19,7 +19,11 @@ pub struct Timing {
 
 impl Default for Timing {
     fn default() -> Self {
-        Self { min_interval_us: 1_000, max_interval_us: 5_000, max_age_us: 7_000 }
+        Self {
+            min_interval_us: 1_000,
+            max_interval_us: 5_000,
+            max_age_us: 7_000,
+        }
     }
 }
 
@@ -65,7 +69,10 @@ pub enum Outcome {
     Missing,
     Dropped,
     Invalid,
-    Accepted { rate_steps_s: i32, gyro_origin_us: Option<u64> },
+    Accepted {
+        rate_steps_s: i32,
+        gyro_origin_us: Option<u64>,
+    },
 }
 
 /// All delays are absolute offsets from acquisition (delivery) or callback
@@ -82,17 +89,26 @@ pub struct Observation {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Inhibited(Fault),
-    Disturbance { axle_force_n: f64, body_moment_nm: f64 },
+    Disturbance {
+        axle_force_n: f64,
+        body_moment_nm: f64,
+    },
     Acquired,
     Missing,
-    Delivered { acquisition_ns: u64 },
-    Entry { acquisition_ns: u64 },
+    Delivered {
+        acquisition_ns: u64,
+    },
+    Entry {
+        acquisition_ns: u64,
+    },
     Projection,
     Completion,
     SerialWatchdog,
     Dropped,
     Accepted,
-    Applied { rate_steps_s: i32 },
+    Applied {
+        rate_steps_s: i32,
+    },
     Suppressed,
 }
 
@@ -162,7 +178,9 @@ struct Gate {
 
 impl Gate {
     fn check_age(self, sample_us: u64, now_us: u64) -> Result<(), Fault> {
-        let age = now_us.checked_sub(sample_us).ok_or(Fault::ClockRegression)?;
+        let age = now_us
+            .checked_sub(sample_us)
+            .ok_or(Fault::ClockRegression)?;
         if age > self.timing.max_age_us {
             Err(Fault::StaleEstimate)
         } else {
@@ -193,7 +211,10 @@ impl Gate {
             return Ok(None);
         }
         let age = tick(add(add(self.anchor_us, self.timing.max_age_us)?, 1)?)?;
-        let gyro = self.gyro_origin_us.map(|origin| add(origin, GYRO_LIMIT_US).and_then(tick)).transpose()?;
+        let gyro = self
+            .gyro_origin_us
+            .map(|origin| add(origin, GYRO_LIMIT_US).and_then(tick))
+            .transpose()?;
         Ok(Some(gyro.map_or(age, |g| g.min(age))))
     }
 }
@@ -216,28 +237,57 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
-    pub fn armed(now_ns: u64, anchor_us: u64, timing: Timing, max_pending: usize) -> Result<Self, Error> {
+    pub fn armed(
+        now_ns: u64,
+        anchor_us: u64,
+        timing: Timing,
+        max_pending: usize,
+    ) -> Result<Self, Error> {
         if !(500..=10_000).contains(&timing.min_interval_us)
             || timing.max_interval_us < timing.min_interval_us
             || timing.max_age_us < timing.max_interval_us
             || timing.max_age_us > 10_000
-            || max_pending == 0 {
+            || max_pending == 0
+        {
             return Err(Error::InvalidConfiguration);
         }
-        let gate = Gate { timing, anchor_us, gyro_origin_us: None, fault: None, generation: 0, demand: None };
-        gate.check(now_ns).map_err(|_| Error::InvalidConfiguration)?;
+        let gate = Gate {
+            timing,
+            anchor_us,
+            gyro_origin_us: None,
+            fault: None,
+            generation: 0,
+            demand: None,
+        };
+        gate.check(now_ns)
+            .map_err(|_| Error::InvalidConfiguration)?;
         gate.deadline()?;
         Ok(Self {
-            now_ns, closed_tick: false, queue: BTreeMap::new(), acquisitions: BTreeSet::new(),
-            waiting: VecDeque::new(), active: None, sequence: 0, max_pending, gate,
+            now_ns,
+            closed_tick: false,
+            queue: BTreeMap::new(),
+            acquisitions: BTreeSet::new(),
+            waiting: VecDeque::new(),
+            active: None,
+            sequence: 0,
+            max_pending,
+            gate,
             loads: ExternalLoads::default(),
         })
     }
 
-    pub const fn time_ns(&self) -> u64 { self.now_ns }
-    pub const fn fault(&self) -> Option<Fault> { self.gate.fault }
-    pub const fn demand(&self) -> Option<i32> { self.gate.demand }
-    pub const fn loads(&self) -> ExternalLoads { self.loads }
+    pub const fn time_ns(&self) -> u64 {
+        self.now_ns
+    }
+    pub const fn fault(&self) -> Option<Fault> {
+        self.gate.fault
+    }
+    pub const fn demand(&self) -> Option<i32> {
+        self.gate.demand
+    }
+    pub const fn loads(&self) -> ExternalLoads {
+        self.loads
+    }
 
     fn external_time(&self, at: u64) -> Result<(), Error> {
         if at < self.now_ns || (at == self.now_ns && self.closed_tick) {
@@ -255,7 +305,8 @@ impl Scheduler {
             return Err(Error::QueueBudget);
         }
         let sequence = self.sequence.checked_add(1).ok_or(Error::Overflow)?;
-        self.queue.insert((time, action.priority(), sequence), action);
+        self.queue
+            .insert((time, action.priority(), sequence), action);
         self.sequence = sequence;
         Ok(())
     }
@@ -265,7 +316,10 @@ impl Scheduler {
         if plan.projection_delay_ns > plan.completion_delay_ns {
             return Err(Error::InvalidPlan);
         }
-        add(add(add(at, plan.delivery_delay_ns)?, plan.completion_delay_ns)?, plan.transport_delay_ns)?;
+        add(
+            add(add(at, plan.delivery_delay_ns)?, plan.completion_delay_ns)?,
+            plan.transport_delay_ns,
+        )?;
         if self.acquisitions.contains(&at) {
             return Err(Error::DuplicateAcquisition);
         }
@@ -298,7 +352,10 @@ impl Scheduler {
     }
 
     fn log(&self, events: &mut Vec<Event>, kind: Kind) {
-        events.push(Event { time_ns: self.now_ns, kind });
+        events.push(Event {
+            time_ns: self.now_ns,
+            kind,
+        });
     }
 
     fn latch(&mut self, fault: Fault, events: &mut Vec<Event>) {
@@ -315,14 +372,22 @@ impl Scheduler {
             return Ok(());
         }
         if let Some(ticket) = self.waiting.pop_front() {
-            self.log(events, Kind::Entry { acquisition_ns: ticket.acquired });
+            self.log(
+                events,
+                Kind::Entry {
+                    acquisition_ns: ticket.acquired,
+                },
+            );
             if ticket.plan.outcome == Outcome::Invalid {
                 self.latch(Fault::InvalidObservation, events);
                 self.log(events, Kind::SerialWatchdog);
             } else {
                 let projection = add(self.now_ns, ticket.plan.projection_delay_ns)?;
                 self.enqueue(projection, Action::Projection)?;
-                self.active = Some(Active { ticket, entry: self.now_ns });
+                self.active = Some(Active {
+                    ticket,
+                    entry: self.now_ns,
+                });
             }
         }
         Ok(())
@@ -354,8 +419,12 @@ impl Scheduler {
             Outcome::Accepted { gyro_origin_us, .. } => {
                 let sample_us = active.ticket.acquired / NS_PER_US;
                 let check = self.gate.check_age(sample_us, now_us).and_then(|()| {
-                    let dt = sample_us.checked_sub(self.gate.anchor_us).ok_or(Fault::ClockRegression)?;
-                    if dt < self.gate.timing.min_interval_us || dt > self.gate.timing.max_interval_us {
+                    let dt = sample_us
+                        .checked_sub(self.gate.anchor_us)
+                        .ok_or(Fault::ClockRegression)?;
+                    if dt < self.gate.timing.min_interval_us
+                        || dt > self.gate.timing.max_interval_us
+                    {
                         return Err(Fault::BadSampleInterval);
                     }
                     if let (Some(old), Some(new)) = (self.gate.gyro_origin_us, gyro_origin_us) {
@@ -369,7 +438,10 @@ impl Scheduler {
                     self.latch(fault, events);
                     return self.finish(events);
                 }
-                self.enqueue(add(active.entry, active.ticket.plan.completion_delay_ns)?, Action::Completion)
+                self.enqueue(
+                    add(active.entry, active.ticket.plan.completion_delay_ns)?,
+                    Action::Completion,
+                )
             }
             _ => Err(Error::InvalidPlan),
         }
@@ -382,12 +454,18 @@ impl Scheduler {
             self.log(events, Kind::Suppressed);
             return self.finish(events);
         }
-        let Outcome::Accepted { rate_steps_s, gyro_origin_us } = active.ticket.plan.outcome else {
+        let Outcome::Accepted {
+            rate_steps_s,
+            gyro_origin_us,
+        } = active.ticket.plan.outcome
+        else {
             return Err(Error::InvalidPlan);
         };
         let sample_us = active.ticket.acquired / NS_PER_US;
         let now_us = self.now_ns / NS_PER_US;
-        let check = self.gate.check_age(sample_us, now_us)
+        let check = self
+            .gate
+            .check_age(sample_us, now_us)
             .and_then(|()| Gate::check_episode(gyro_origin_us, now_us))
             .and_then(|()| {
                 if now_us - active.entry / NS_PER_US > SOFTWARE_BUDGET_US {
@@ -401,7 +479,13 @@ impl Scheduler {
         } else {
             let generation = self.gate.generation.checked_add(1).ok_or(Error::Overflow)?;
             let due = add(self.now_ns, active.ticket.plan.transport_delay_ns)?;
-            self.enqueue(due, Action::Transport { generation, rate: rate_steps_s })?;
+            self.enqueue(
+                due,
+                Action::Transport {
+                    generation,
+                    rate: rate_steps_s,
+                },
+            )?;
             self.gate.anchor_us = sample_us;
             self.gate.gyro_origin_us = gyro_origin_us;
             self.gate.generation = generation;
@@ -416,7 +500,13 @@ impl Scheduler {
             Action::Inhibit => self.latch(Fault::ExternalInhibit, events),
             Action::Disturbance(loads) => {
                 self.loads = loads;
-                self.log(events, Kind::Disturbance { axle_force_n: loads.axle_force_n, body_moment_nm: loads.body_moment_nm });
+                self.log(
+                    events,
+                    Kind::Disturbance {
+                        axle_force_n: loads.axle_force_n,
+                        body_moment_nm: loads.body_moment_nm,
+                    },
+                );
             }
             Action::Acquire(plan) => {
                 self.acquisitions.remove(&self.now_ns);
@@ -424,11 +514,22 @@ impl Scheduler {
                 if plan.outcome == Outcome::Missing {
                     self.log(events, Kind::Missing);
                 } else {
-                    self.enqueue(add(self.now_ns, plan.delivery_delay_ns)?, Action::Deliver(Ticket { acquired: self.now_ns, plan }))?;
+                    self.enqueue(
+                        add(self.now_ns, plan.delivery_delay_ns)?,
+                        Action::Deliver(Ticket {
+                            acquired: self.now_ns,
+                            plan,
+                        }),
+                    )?;
                 }
             }
             Action::Deliver(ticket) => {
-                self.log(events, Kind::Delivered { acquisition_ns: ticket.acquired });
+                self.log(
+                    events,
+                    Kind::Delivered {
+                        acquisition_ns: ticket.acquired,
+                    },
+                );
                 if self.gate.fault.is_none() {
                     self.waiting.push_back(ticket);
                     self.start_next(events)?;
@@ -451,8 +552,13 @@ impl Scheduler {
     }
 
     fn inhibit_due(&self, at: u64) -> Result<bool, Error> {
-        Ok(self.gate.fault.is_some() || self.gate.deadline()?.is_some_and(|t| t <= at)
-            || self.queue.range((at, 0, 0)..=(at, 0, u64::MAX)).next().is_some())
+        Ok(self.gate.fault.is_some()
+            || self.gate.deadline()?.is_some_and(|t| t <= at)
+            || self
+                .queue
+                .range((at, 0, 0)..=(at, 0, u64::MAX))
+                .next()
+                .is_some())
     }
 
     fn advance_inner(&mut self, at: u64) -> Result<Vec<Event>, Error> {
@@ -466,7 +572,11 @@ impl Scheduler {
         if let Err(fault) = self.gate.check(at) {
             self.latch(fault, &mut events);
         }
-        while self.queue.first_key_value().is_some_and(|(key, _)| key.0 == at) {
+        while self
+            .queue
+            .first_key_value()
+            .is_some_and(|(key, _)| key.0 == at)
+        {
             let (_, action) = self.queue.pop_first().ok_or(Error::InvalidPlan)?;
             self.process(action, &mut events)?;
         }
@@ -493,8 +603,10 @@ impl Scheduler {
         at: u64,
         limits: Limits,
     ) -> Result<(drive::Report, Vec<Event>), Error> {
-        if drive.time_ns() != self.now_ns || at < self.now_ns
-            || self.next_event_ns()?.is_some_and(|t| t < at) {
+        if drive.time_ns() != self.now_ns
+            || at < self.now_ns
+            || self.next_event_ns()?.is_some_and(|t| t < at)
+        {
             return Err(Error::TimeRegression);
         }
         let mut next = self.clone();
@@ -518,7 +630,8 @@ impl Scheduler {
         }
         let mut events = next.advance_inner(at)?;
         if next.loads.axle_force_n != self.loads.axle_force_n
-            || next.loads.body_moment_nm != self.loads.body_moment_nm {
+            || next.loads.body_moment_nm != self.loads.body_moment_nm
+        {
             let disturbed = plant.advance_to(model, motor, at, next.loads, limits)?;
             if disturbed.termination.is_some() {
                 report.sample = disturbed.sample;
@@ -535,8 +648,12 @@ impl Scheduler {
             }
         }
         match next.gate.demand {
-            Some(rate) => { plant.authorize(true, rate)?; }
-            None => { plant.authorize(false, 0)?; }
+            Some(rate) => {
+                plant.authorize(true, rate)?;
+            }
+            None => {
+                plant.authorize(false, 0)?;
+            }
         }
         // Observe right-continuous inputs without consuming another STEP.
         let right = plant.advance_to(model, motor, at, next.loads, limits)?;
