@@ -91,9 +91,7 @@ fn fault_records_each_waiting_observation_discarded() {
     let discarded: Vec<_> = log
         .iter()
         .filter_map(|event| match event.kind {
-            Kind::SuppressedObservation { acquisition_ns } => {
-                Some((event.time_ns, acquisition_ns))
-            }
+            Kind::SuppressedObservation { acquisition_ns } => Some((event.time_ns, acquisition_ns)),
             _ => None,
         })
         .collect();

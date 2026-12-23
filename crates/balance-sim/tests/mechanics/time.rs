@@ -497,6 +497,116 @@ fn m6_exact_well_limit_rejected() {
 }
 
 #[test]
+fn m5_grazing_adhesion_first_crossing_from_independent_reproduction() {
+    use balance_sim::motor::Passive;
+    let mut params = f1();
+    params.static_friction = q(0.280945);
+    let model = Mechanics::new(params).unwrap();
+    let mut parameters = motor().parameters().clone();
+    parameters.passive = Some(Passive {
+        detent_nm: q(0.03),
+        friction_nm: q(0.005),
+        phase_rad: q(0.0),
+        smoothing_rad_s: q(0.01),
+    });
+    let motor = Motor::new(parameters).unwrap();
+    let plant = Plant::Steppers {
+        model: &model,
+        motors: [&motor; 2],
+        commands: [Command {
+            enabled: true,
+            position_rad: -0.07046531023864983,
+            rate_rad_s: 0.0,
+        }; 2],
+        loads: ExternalLoads::default(),
+        yaw: YawConstraint::None,
+    };
+    let initial = State {
+        position_m: 0.0,
+        pitch_rad: 0.0707567511017686,
+        velocity_m_s: 0.290032493258302,
+        pitch_rate_rad_s: -2.627359388947411,
+    };
+    for step in [100_000, 50_000, 25_000] {
+        let result = advance(plant, initial, 0, 10_000_000, limits(step)).unwrap();
+        let stop = result.termination.unwrap();
+        assert!(stop.contact.status.exceeds_adhesion);
+        assert_eq!(stop.first_unsupported_ns, result.time_ns + 1);
+        assert!(stop.first_unsupported_ns.abs_diff(5_887_455) <= 1000);
+        assert!(result.sample.mechanics.contact.status.is_supported());
+    }
+}
+
+#[test]
+fn n1_stiff_passive_friction_matches_independent_reference_or_refuses() {
+    use balance_sim::motor::Passive;
+    // Independent DOP853 solution, relative tolerance 1e-13, absolute
+    // tolerance 1e-15, maximum steps 10 and 5 us agree below 1e-14 SI.
+    for (inertia, expected) in [
+        (
+            0.001,
+            [
+                1.2875529878474006e-5,
+                0.05026348658319459,
+                0.0013006611618759363,
+                0.026312600714738565,
+            ],
+        ),
+        (
+            0.0001,
+            [
+                1.2988002136207743e-5,
+                0.050265531110815526,
+                0.0013116133191563549,
+                0.02652129768671557,
+            ],
+        ),
+    ] {
+        let mut params = f1();
+        params.wheel_inertia_kg_m2 = q(inertia);
+        params.static_friction = q(1e6);
+        let model = Mechanics::new(params).unwrap();
+        let mut parameters = motor().parameters().clone();
+        parameters.passive = Some(Passive {
+            detent_nm: q(0.0),
+            friction_nm: q(0.05),
+            phase_rad: q(0.0),
+            smoothing_rad_s: q(0.001),
+        });
+        let motor = Motor::new(parameters).unwrap();
+        let plant = Plant::Steppers {
+            model: &model,
+            motors: [&motor; 2],
+            commands: [Command {
+                enabled: true,
+                position_rad: -0.05,
+                rate_rad_s: 0.0,
+            }; 2],
+            loads: ExternalLoads::default(),
+            yaw: YawConstraint::None,
+        };
+        let run = advance(
+            plant,
+            State {
+                pitch_rad: 0.05,
+                ..State::default()
+            },
+            0,
+            20_000_000,
+            Limits::default(),
+        );
+        match run {
+            Ok(result) => {
+                assert!(result.termination.is_none());
+                assert!(difference(as_vector(result.state), expected) <= 1e-6);
+            }
+            Err(Error::UnresolvedEvent) => {}
+            Err(error) => panic!("unexpected refusal: {error}"),
+        }
+    }
+}
+
+#[test]
 fn drive_executes_step_edges_only_after_previous_interval() {
     let model = Mechanics::new(f1()).unwrap();
     let motor = motor();
@@ -988,8 +1098,8 @@ fn jam_deadline_is_recorded_during_integration_and_survives_segmentation() {
             (19_999_999, 20_000_000, sign, Some(20_000_000)),
             (20_000_000, 21_000_000, sign, None),
         ] {
-            let result = advance_monitored_jam(plant(rate), state, start, end, l, &mut monitor)
-                .unwrap();
+            let result =
+                advance_monitored_jam(plant(rate), state, start, end, l, &mut monitor).unwrap();
             assert!(result.termination.is_none());
             assert_eq!(result.jam_mismatch_ns, expected);
             state = result.state;

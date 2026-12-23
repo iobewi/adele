@@ -175,6 +175,32 @@ identification or hardware operation is included.
   No controller adapter or IMU model is implemented.
 - Explicit numerical event safety for crossing-and-return, including
   stage-bound uncertainty rejection beyond the initial stage checks.
+
+## SIM-04-R1 development corrections (pending independent qualification)
+
+- An edge produced by the STEP clock advances executed phase even if the
+  terminal ramp rate is exactly zero; an independently inhibited edge is
+  still suppressed. The public manually authorized pulse API retains its
+  nonzero signed-rate requirement.
+- Constant torque-curve segments return the exact common knot value, not
+  a rounded weighted sum. This prevents artificial limiting-curve changes.
+- For an otherwise acceptable RK4 trial, two additional half-step trials
+  provide a state-discrepancy estimate and intermediate trajectory samples.
+  The coarse RK4 state and work remain the accepted solution if the checks
+  pass. The local allowance is 1e-7 SI times the fraction of the requested
+  segment, subject to a bounded roundoff floor. A sampled transition, large
+  phase excursion, a predicted interior minimum of contact/guard margins
+  consistent with crossing, or excessive state discrepancy causes
+  subdivision or explicit unresolved-event refusal at one nanosecond.
+  All RK4 trials count against the existing budget. These sampled numerical
+  estimates are not a rigorous interval enclosure for arbitrary models;
+  the independent grazing/stiffness campaigns remain necessary.
+- The exact N01, N02 and N06 motor mutations from the supplied independent
+  archive are included in the permanent mutation script. The other exact
+  campaign results and temporal survivor coverage still require review.
+- Fault latching records each discarded waiting observation with its
+  original acquisition timestamp. No queued observation can re-enable
+  the driver after a latched fault.
 - O-4 and m-1: replay the exact independent mutation scripts (not merely
   the reconstructed families), verify all survivors are detected and
   independently close the observations. m-6 adds the exact numerical

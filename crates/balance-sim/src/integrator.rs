@@ -100,6 +100,14 @@ pub struct Point {
     pub motors: Option<[motor::Sample; 2]>,
     pub reaction: Option<Reaction>,
     region: Option<[motor::EventRegion; 2]>,
+    pitch_margin_rad: f64,
+}
+
+fn pitch_margin(model: &Mechanics, state: State) -> f64 {
+    model
+        .parameters()
+        .pitch_guard_rad
+        .map_or(f64::MAX, |guard| guard.value - state.pitch_rad.abs())
 }
 
 impl Plant<'_> {
@@ -115,6 +123,7 @@ impl Plant<'_> {
                     motors: None,
                     reaction: None,
                     region: None,
+                    pitch_margin_rad: pitch_margin(model, state),
                 })
             }
             Self::Steppers {
@@ -136,6 +145,7 @@ impl Plant<'_> {
                         motors[0].event_region(commands[0], rate, sample.wheels[0]),
                         motors[1].event_region(commands[1], rate, sample.wheels[1]),
                     ]),
+                    pitch_margin_rad: pitch_margin(model, state),
                 })
             }
             Self::Constrained { model, mode } => {
@@ -154,6 +164,7 @@ impl Plant<'_> {
                     motors: sample.motors,
                     reaction: Some(sample.reaction),
                     region,
+                    pitch_margin_rad: pitch_margin(model, state),
                 })
             }
         }
@@ -250,19 +261,19 @@ fn rk4<'a>(
     s: State,
     p: Point,
     elapsed_ns: f64,
-    dt: u32,
+    dt: f64,
 ) -> Result<Trial, Error> {
-    let h = f64::from(dt) / SECOND_NS;
+    let h = dt / SECOND_NS;
     let k1 = derivative(s, p);
     let s2 = shifted(s, k1, h * 0.5)?;
-    let midpoint = plant_at(elapsed_ns + f64::from(dt) * 0.5);
+    let midpoint = plant_at(elapsed_ns + dt * 0.5);
     let p2 = midpoint.evaluate(s2)?;
     let k2 = derivative(s2, p2);
     let s3 = shifted(s, k2, h * 0.5)?;
     let p3 = midpoint.evaluate(s3)?;
     let k3 = derivative(s3, p3);
     let s4 = shifted(s, k3, h)?;
-    let endpoint = plant_at(elapsed_ns + f64::from(dt));
+    let endpoint = plant_at(elapsed_ns + dt);
     let p4 = endpoint.evaluate(s4)?;
     let k4 = derivative(s4, p4);
     let mean = std::array::from_fn(|i| (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]) / 6.0);
@@ -311,12 +322,52 @@ fn changed(start: Point, p: Point) -> bool {
     start.region != p.region || !supported(p)
 }
 
+fn contact_margins(p: Point) -> [f64; 4] {
+    let contact = p.mechanics.contact;
+    [
+        contact.normal_n,
+        contact.adhesion_limit_n - contact.tangential_n.abs(),
+        contact.min_body_clearance_m,
+        p.pitch_margin_rad,
+    ]
+}
+
+/// A separate approximation at the midpoint and endpoint prevents relying
+/// exclusively on RK stage states (which are not trajectory samples).
+/// A quadratic interior minimum, with a discrepancy allowance from the two
+/// endpoint estimates, triggers subdivision even without a sampled violation.
+fn possible_contact_return(start: Point, mid: Point, end: Point, coarse: Point) -> bool {
+    let a = contact_margins(start);
+    let b = contact_margins(mid);
+    let c = contact_margins(end);
+    let d = contact_margins(coarse);
+    (0..a.len()).any(|i| {
+        let curvature = a[i] * 0.5 + c[i] * 0.5 - b[i];
+        let slope = c[i] * 0.5 - a[i] * 0.5;
+        if curvature > 0.0 && slope.abs() < 2.0 * curvature {
+            let minimum = b[i] - (slope / curvature) * slope * 0.25;
+            minimum <= 2.0 * (c[i] - d[i]).abs()
+        } else {
+            false
+        }
+    })
+}
+
+/// Absolute SI local error allowance allocated in proportion to the segment
+/// duration, with a roundoff floor. No extrapolation across discontinuities.
+fn excessive_local_error(coarse: State, fine: State, fraction: f64) -> bool {
+    vector(coarse).into_iter().zip(vector(fine)).any(|(a, b)| {
+        let roundoff = (32.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0)).min(1e-7);
+        (a - b).abs() > (1e-7 * fraction).max(roundoff)
+    })
+}
+
 /// Advance a segment until the requested timestamp or the first bracketed
 /// contact violation. No controller, sensor or command scheduler is invoked.
 ///
-/// Stage-based event checks are deliberately conservative around observed
-/// transitions. They are not a mathematical guarantee against unsampled
-/// crossing-and-return for arbitrary stiff configurations.
+/// RK4 step doubling, stage checks and an interior contact-minimum estimate
+/// drive subdivision. These numerical estimates are not an interval proof
+/// for arbitrary stiff configurations.
 pub fn advance(
     plant: Plant<'_>,
     initial: State,
@@ -483,7 +534,7 @@ fn advance_with<'a>(
             }
             result.trials += 1;
             let elapsed = (result.time_ns - start_ns) as f64;
-            let trial = match rk4(&plant_at, result.state, result.sample, elapsed, dt) {
+            let trial = match rk4(&plant_at, result.state, result.sample, elapsed, f64::from(dt)) {
                 Ok(trial) => trial,
                 Err(Error::Constraint(
                     error @ (constraint::Error::IncompatibleTorque { .. }
@@ -507,6 +558,62 @@ fn advance_with<'a>(
             if (stage_changed || end_changed || excessive) && dt > 1 {
                 dt /= 2;
                 continue;
+            }
+            // Probe only a candidate with no observed transition; at the
+            // exact event tick the bracket handling below takes precedence.
+            if !stage_changed && !end_changed && !excessive {
+                if limits.max_trials - result.trials < 2 {
+                    return Err(Error::TrialBudget);
+                }
+                let half = f64::from(dt) * 0.5;
+                result.trials += 1;
+                let pair = rk4(&plant_at, result.state, result.sample, elapsed, half)
+                    .and_then(|first| {
+                        result.trials += 1;
+                        rk4(&plant_at, first.state, first.end, elapsed + half, half)
+                            .map(|second| (first, second))
+                    });
+                let (first, second) = match pair {
+                    Ok(pair) => pair,
+                    Err(Error::Constraint(
+                        error @ (constraint::Error::IncompatibleTorque { .. }
+                        | constraint::Error::OutsideEnvelope),
+                    )) => {
+                        if dt > 1 {
+                            dt /= 2;
+                            continue;
+                        }
+                        return Err(Error::ConstraintEvent {
+                            last_supported_ns: result.time_ns,
+                            first_infeasible_ns: result.time_ns + 1,
+                            error,
+                        });
+                    }
+                    Err(error) => return Err(error),
+                };
+                let probe_changed = first
+                    .stages
+                    .iter()
+                    .chain(std::iter::once(&first.end))
+                    .chain(second.stages.iter())
+                    .chain(std::iter::once(&second.end))
+                    .any(|&p| changed(result.sample, p));
+                let uncertain = probe_changed
+                    || excessive_phase_excursion(result.sample, &first)
+                    || excessive_phase_excursion(result.sample, &second)
+                    || possible_contact_return(result.sample, first.end, second.end, trial.end)
+                    || excessive_local_error(
+                        trial.state,
+                        second.state,
+                        f64::from(dt) / (end_ns - start_ns) as f64,
+                    );
+                if uncertain {
+                    if dt > 1 {
+                        dt /= 2;
+                        continue;
+                    }
+                    return Err(Error::UnresolvedEvent);
+                }
             }
             let next_time = result.time_ns + u64::from(dt);
             if excessive {
