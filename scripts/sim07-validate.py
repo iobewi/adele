@@ -25,6 +25,12 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def failed_evidence(phase, screen, checksum):
+    """Diagnostic physical failures are data, incomplete evidence is not."""
+    return (not checksum or screen not in ("TRAJECTORY_PASS", "TRAJECTORY_FAIL")
+            or phase == "primary" and screen != "TRAJECTORY_PASS")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--freeze", type=Path, required=True)
@@ -58,7 +64,7 @@ def main():
                     trace = a.output / f"{fixture}-{phase}-{angle:+d}.txt"
                     result = subprocess.run([str(exe), fixture, str(angle), *map(str, gains[fixture]), str(seed), str(trace)], capture_output=True, text=True, check=False)
                     checksum = ""
-                    if trace.exists():
+                    if trace.exists() and trace.stat().st_size > 0:
                         compressed = trace.with_suffix(".txt.gz")
                         with trace.open("rb") as src, compressed.open("wb") as dst:
                             with gzip.GzipFile(filename="", fileobj=dst, mode="wb", mtime=0) as zipped:
@@ -66,10 +72,7 @@ def main():
                         checksum = digest(compressed)
                         trace.unlink()
                     screen = search.trajectory(result)
-                    if not checksum or screen not in ("TRAJECTORY_PASS", "TRAJECTORY_FAIL"):
-                        failed = True
-                    if phase == "primary" and screen != "TRAJECTORY_PASS":
-                        failed = True
+                    failed |= failed_evidence(phase, screen, checksum)
                     w.writerow([fixture, phase, angle, seed, result.returncode, screen, result.stdout.strip(), result.stderr.strip(), checksum])
                     stream.flush()
     return int(failed)

@@ -44,10 +44,9 @@ def trajectory(result):
             return "TRAJECTORY_FAIL"
         if stop != "Horizon":
             return "INVALID_SUMMARY"
-        if not math.isfinite(rms):
+        if duration != 60_000_000_000 or not math.isfinite(rms):
             return "INCOMPLETE"
-        return ("TRAJECTORY_PASS" if duration == 60_000_000_000
-                and float(peak) <= 10 and float(late) <= 1 and 0 <= rms <= 0.5
+        return ("TRAJECTORY_PASS" if float(peak) <= 10 and float(late) <= 1 and 0 <= rms <= 0.5
                 and samples > 0 and saturation * 10 <= samples else "TRAJECTORY_FAIL")
     except (ValueError, ZeroDivisionError):
         return "INVALID_SUMMARY"
