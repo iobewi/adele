@@ -957,3 +957,158 @@ fn scheduler_watchdog_precedes_coincident_step_on_actual_drive() {
         .unwrap();
     assert_eq!(drive.count(), 0);
 }
+
+fn f1_reference_contact(y: V, mu: f64, guard: bool) -> (bool, bool, bool, bool) {
+    let [_, theta, _, omega] = y;
+    let [_, _, xdd, tdd] = reference_rhs(y, 1);
+    let p = 0.15 * theta.sin();
+    let z = 0.15 * theta.cos();
+    let normal = 2.5 * 9.80665 - 2.0 * (p * tdd + z * omega * omega);
+    let tangent = 2.5 * xdd + 2.0 * (z * tdd - p * omega * omega);
+    let clearance = 0.05 - 0.04 * theta.sin().abs() + if theta.cos() >= 0.0 { 0.02 } else { 0.25 } * theta.cos();
+    (normal <= 0.0, normal > 0.0 && tangent.abs() > mu * normal, clearance <= 0.0, guard && theta.abs() >= std::f64::consts::PI / 3.0)
+}
+
+#[test]
+fn m5_independent_contact_event_times_and_mirror() {
+    for (mu, guard, expected) in [(0.05, true, (false, true, false, false)), (1.0, true, (false, false, false, true)), (1.0, false, (false, false, true, false))] {
+        let mut params = f1();
+        params.static_friction = q(mu);
+        if !guard { params.pitch_guard_rad = None; }
+        let model = Mechanics::new(params).unwrap();
+        let initial = State { pitch_rad: 0.05, ..State::default() };
+        // Independent fifth order integration through the first threshold.
+        let reference_root = |step: u64| {
+            let mut y = initial;
+            for k in 1..=1_000_000_000 / step {
+                let v = reference(y, 1, step, step);
+                let flags = f1_reference_contact(v, mu, guard);
+                if flags != (false, false, false, false) {
+                    assert_eq!(flags, expected);
+                    return k * step;
+                }
+                y = State { position_m: v[0], pitch_rad: v[1], velocity_m_s: v[2], pitch_rate_rad_s: v[3] };
+            }
+            panic!("reference event absent");
+        };
+        let coarse = reference_root(2_000);
+        let fine = reference_root(500);
+        assert!(coarse.abs_diff(fine) <= 2_000);
+        let mut last_time = None;
+        for sign in [-1.0, 1.0] {
+            let run = advance(mechanical(&model), State { pitch_rad: sign * 0.05, ..State::default() }, 0, 1_000_000_000, limits(100_000)).unwrap();
+            let stop = run.termination.unwrap();
+            let flags = stop.contact.status;
+            assert_eq!((flags.lost_normal_contact, flags.exceeds_adhesion, flags.body_contact, flags.pitch_guard), expected);
+            assert!(stop.first_unsupported_ns.abs_diff(fine) <= 1_000, "mu={mu}, guard={guard}, reference={fine}, actual={}", stop.first_unsupported_ns);
+            assert_eq!(stop.first_unsupported_ns, run.time_ns + 1);
+            assert!(run.sample.mechanics.contact.status.is_supported());
+            if expected.1 { near(stop.contact.tangential_n.abs(), stop.contact.adhesion_limit_n, 1e-4); }
+            if expected.2 { near(stop.contact.min_body_clearance_m, 0.0, 1e-5); }
+            if expected.3 { near(run.state.pitch_rad.abs(), std::f64::consts::PI / 3.0, 1e-7); }
+            if let Some(time) = last_time { assert_eq!(time, stop.first_unsupported_ns); }
+            last_time = Some(stop.first_unsupported_ns);
+            println!("M5 mu={mu} guard={guard} sign={sign}: reference={fine} actual={}", stop.first_unsupported_ns);
+        }
+    }
+}
+
+#[test]
+fn n2_hanging_pendulum_separate_contact_free_oracle() {
+    use balance_sim::constraint::Mode;
+    let mut params = f1();
+    // Geometry probe at axle removes the upward body/guard constraints;
+    // this is not a physical free-wheel, below-ground trajectory.
+    params.pitch_guard_rad = None;
+    params.body_vertices_m = vec![[q(0.0), q(0.0), q(0.0)]];
+    let model = Mechanics::new(params).unwrap();
+    let mode = Mode::Anchored { loads: Loads::default() };
+    let initial = State { pitch_rad: std::f64::consts::PI + 0.2, ..State::default() };
+    let energy0 = mode.evaluate(&model, initial).unwrap().energy_j;
+    let mut state = initial;
+    let mut peak = 0.0_f64;
+    for sec in 0..60_u64 {
+        let run = advance(Plant::Constrained { model: &model, mode }, state, sec * 1_000_000_000, (sec+1) * 1_000_000_000, limits(100_000)).unwrap();
+        assert!(run.termination.is_none());
+        assert_eq!(run.state.position_m, 0.0);
+        peak = peak.max((run.sample.energy_j - energy0).abs());
+        state = run.state;
+    }
+    assert!(peak <= 1e-6, "energy drift={peak:e}");
+    // Independent contact-free scalar velocity-Verlet, 10 us and 5 us.
+    let oracle = |h: f64, count| {
+        let beta = 2.0 * 9.80665 * 0.15 / 0.075;
+        let mut angle = 0.2_f64;
+        let mut rate = 0.0;
+        for _ in 0..count {
+            let half = rate - 0.5 * h * beta * angle.sin();
+            angle += h * half;
+            rate = half - 0.5 * h * beta * angle.sin();
+        }
+        (angle, rate)
+    };
+    let fine = oracle(5e-6, 12_000_000);
+    let coarse = oracle(1e-5, 6_000_000);
+    near(fine.0, coarse.0, 1e-6);
+    near(fine.1, coarse.1, 1e-6);
+    near(state.pitch_rad - std::f64::consts::PI, fine.0, 1e-6);
+    near(state.pitch_rate_rad_s, fine.1, 1e-6);
+    println!("N2 pendulum 60s: max sampled drift={peak:e} J");
+}
+
+#[test]
+fn n1_nonsmooth_phase_and_speed_envelope_reference() {
+    let model = Mechanics::new(f1()).unwrap();
+    let motor = motor();
+    let plant = Plant::Steppers { model: &model, motors: [&motor; 2], commands: [Command { enabled: true, position_rad: -0.01, rate_rad_s: 0.0 }; 2], loads: ExternalLoads::default(), yaw: YawConstraint::None };
+    let end = 50_000_000;
+    for speed in [0.2, 0.4, 0.6] {
+        let initial = State { pitch_rad: 0.01, velocity_m_s: speed, ..State::default() };
+        let coarse = reference(initial, 6, end, 2_500);
+        let fine = reference(initial, 6, end, 1_250);
+        assert!(difference(coarse, fine) <= 1e-8);
+        let phase_class = |v: V| {
+            let delta = 50.0 * (-0.01 - (20.0 * v[0] - v[1]));
+            (delta.abs() > std::f64::consts::FRAC_PI_2, ((delta + std::f64::consts::PI) / std::f64::consts::TAU).floor() as i64)
+        };
+        let mut y = initial;
+        let mut previous = phase_class(as_vector(y));
+        let mut expected = Vec::new();
+        for n in 1..=end/500 {
+            let v = reference(y, 6, 500, 500);
+            let current = phase_class(v);
+            if current != previous {
+                expected.push((n*500, current));
+                previous = current;
+            }
+            y = State { position_m: v[0], pitch_rad: v[1], velocity_m_s: v[2], pitch_rate_rad_s: v[3] };
+        }
+        assert!(!expected.is_empty());
+        for h in [100_000, 50_000, 25_000, 12_500] {
+            let report = advance(plant, initial, 0, end, limits(h)).unwrap();
+            assert!(report.termination.is_none());
+            let actual: Vec<_> = report.motor_events.iter().filter_map(|event| {
+                let a = (event.before[0].warning, event.before[0].well as i64);
+                let b = (event.after[0].warning, event.after[0].well as i64);
+                (a != b).then_some((event.time_ns, b))
+            }).collect();
+            assert_eq!(actual.len(), expected.len(), "speed={speed}, h={h}");
+            for (a, b) in actual.iter().zip(&expected) {
+                assert_eq!(a.1, b.1);
+                assert!(a.0.abs_diff(b.0) <= 1_000, "{a:?} {b:?}");
+            }
+            let error = difference(as_vector(report.state), fine);
+            assert!(error <= 1e-6, "speed={speed}, h={h}, error={error:e}");
+            println!("N1 nonsmooth speed={speed} h={h}: error={error:e}, phase events={}", actual.len());
+        }
+    }
+}
+
+#[test]
+fn n1_refuses_unresolvable_multiwell_jump_inside_one_tick() {
+    let model = Mechanics::new(f1()).unwrap();
+    let motor = motor();
+    let plant = Plant::Steppers { model: &model, motors: [&motor; 2], commands: [Command::default(); 2], loads: ExternalLoads::default(), yaw: YawConstraint::None };
+    let initial = State { velocity_m_s: 1e9, ..State::default() };
+    assert!(matches!(advance(plant, initial, 0, 1, limits(1)), Err(Error::UnresolvedEvent)));
+}

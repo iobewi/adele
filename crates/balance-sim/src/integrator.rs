@@ -272,6 +272,22 @@ fn supported(p: Point) -> bool {
     p.mechanics.contact.status.is_supported()
 }
 
+/// Refuse to treat a many-boundary phase jump inside one tick as a
+/// resolved event. A sampled excursion beyond pi/8 triggers subdivision
+/// even if endpoint classifications happen to agree. This is a conservative
+/// sampled guard, not an enclosure proof for arbitrary stiff dynamics.
+fn excessive_phase_excursion(start: Point, trial: &Trial) -> bool {
+    let Some(initial) = start.motors else {
+        return false;
+    };
+    trial.stages.iter().chain(std::iter::once(&trial.end)).any(|p| {
+        p.motors.is_some_and(|samples| samples.iter().zip(initial).any(|(sample, origin)| {
+            (sample.phase.error_electrical_rad - origin.phase.error_electrical_rad).abs()
+                > std::f64::consts::PI / 8.0
+        }))
+    })
+}
+
 /// Compare stage classifications; subdivide a trial before accepting it.
 /// A return inside one tick with inconsistent stages is an unresolved event.
 fn changed(start: Point, p: Point) -> bool {
@@ -391,11 +407,15 @@ fn advance_with<'a>(
             let trial = rk4(&plant_at, result.state, result.sample, elapsed, dt)?;
             let stage_changed = trial.stages.iter().any(|&p| changed(result.sample, p));
             let end_changed = changed(result.sample, trial.end);
-            if (stage_changed || end_changed) && dt > 1 {
+            let excessive = excessive_phase_excursion(result.sample, &trial);
+            if (stage_changed || end_changed || excessive) && dt > 1 {
                 dt /= 2;
                 continue;
             }
             let next_time = result.time_ns + u64::from(dt);
+            if excessive {
+                return Err(Error::UnresolvedEvent);
+            }
             if !supported(trial.end) {
                 result.termination = Some(Termination {
                     first_unsupported_ns: next_time,

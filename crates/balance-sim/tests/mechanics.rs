@@ -507,3 +507,6 @@ mod motor_cases;
 
 #[path = "mechanics/time.rs"]
 mod time_cases;
+
+#[path = "mechanics/consolidation.rs"]
+mod consolidation_cases;
