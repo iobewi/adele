@@ -27,8 +27,7 @@ to the simulation/diagnostics and observations delivered through SIM-06.
 ## Qualification status
 
 Unqualified implementation increment. Local Rust toolchain unavailable;
-no C2/C3 verdict, selected gain sets, modal poles, held-out trials or motion
-characterization are claimed. The exploratory smooth surrogate `scripts/sim07-modal.py` uses a constant
+no final C2/C3 verdict or qualified modal/physical-motion claim. The exploratory smooth surrogate `scripts/sim07-modal.py` uses a constant
 1/416 s interval, a fully confident linearized estimator, causal filter
 states and the 109 us delayed command. F1 uses the small-amplitude limit
 of the relative-speed constraint, including the acceleration impulse
@@ -49,7 +48,27 @@ A held-out campaign is available via `scripts/sim07-validate.py`. It requires
 an externally frozen JSON manifest containing the exact source `commit`,
 `training_sha256`, `modal_sha256`, and `gains` mapping `F1` and `F6` to
 `[kp_num, ki_num, kd_num]` (denominator 1,000,000). It refuses a mismatched
-commit/evidence, modified tracked source, or non-positive Ki. No freeze file
-is supplied: no gain set has been selected. The runner retains CSV results
+commit/evidence, modified tracked source, or non-positive Ki. The exploratory freeze is recorded below. The runner retains CSV results
 and deterministic gzip-compressed event traces with SHA-256 per trace.
 The script does not use held-out results to select gains.
+
+## Exploratory gain selection and freeze
+
+Training evidence: `sim07-training.csv`, GitHub Actions run 231
+(51446618287), head `9b2e1650e6809eec1cfc35be738f3becb3938401`.
+The Rust runner is source-identical since that training commit. Only the two
+training release angles were used. All 24 ideal PID trials met the angular
+trajectory screen, as did 18 of 24 dynamic PID trials. All 48 PD runs failed
+(including repeated PD configurations), via supervision, infeasibility or slip.
+
+Of the finite grid points meeting both training trajectory and exploratory
+modal screens, choose the minimum command-effort integral separately for each
+fixture. The frozen production gain numerators are in `sim07-gains.json`;
+this selection rule was applied after observing training data, never held-out
+data. The candidate modal matrices/poles and the matched PD comparisons are
+recorded in `sim07-modal-exploratory.json`. This freeze enables exploratory
+held-out characterization; it does not yet establish the required qualified
+modal proof, nor does low measured translation confer position control.
+
+The `sim07-validation` CI job builds a freeze manifest from these committed
+gains and the exact code/evidence hashes before running any held-out angle.

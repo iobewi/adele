@@ -59,3 +59,21 @@ jobs:
         run: |
           python3 scripts/sim07-search.py --output /tmp/sim07-training.csv --kp 250000 500000 1000000 --ki 4000000 8000000 --kd 10000 50000
           cat /tmp/sim07-training.csv
+
+  sim07-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run frozen exploratory validation and diagnostic angles
+        run: |
+          python3 -c 'import json, hashlib, subprocess; from pathlib import Path; g=json.loads(Path("docs/sim07-gains.json").read_text()); print(json.dumps({"commit":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),"gains":g["gains"],"training_sha256":hashlib.sha256(Path("docs/sim07-training.csv").read_bytes()).hexdigest(),"modal_sha256":hashlib.sha256(Path("docs/sim07-modal-exploratory.json").read_bytes()).hexdigest()}))' > /tmp/sim07-freeze.json
+          python3 scripts/sim07-validate.py --freeze /tmp/sim07-freeze.json --training docs/sim07-training.csv --modal docs/sim07-modal-exploratory.json --output /tmp/sim07-validation
+          cat /tmp/sim07-validation/results.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sim07-validation
+          path: /tmp/sim07-validation
+          retention-days: 7

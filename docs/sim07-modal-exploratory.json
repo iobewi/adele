@@ -1,0 +1,362 @@
+{
+  "F1": {
+    "PID": {
+      "fixture": "F1",
+      "gain_numerators": [
+        1000000,
+        8000000,
+        10000
+      ],
+      "neutral_count": 2,
+      "max_non_neutral": 0.9977346702253527,
+      "limit": 0.9995193463202389,
+      "poles": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          -0.16022772755046039,
+          0.0
+        ],
+        [
+          -0.012009175045200797,
+          0.0
+        ],
+        [
+          0.07386683769746022,
+          0.0
+        ],
+        [
+          0.9999999999999988,
+          0.0
+        ],
+        [
+          0.9977346702253527,
+          0.0
+        ],
+        [
+          0.9775477023162732,
+          0.013144112640927531
+        ],
+        [
+          0.9775477023162732,
+          -0.013144112640927531
+        ]
+      ],
+      "jacobian": {
+        "relative": 3.9009922818711267e-10,
+        "zero_absolute": 0.0
+      },
+      "translation_residual": 0.0,
+      "velocity_chain_residual": 3.3232342601228117e-16,
+      "max_non_neutral_condition": 14879.106373538967,
+      "gain_sensitivity": [
+        {
+          "gain_index": 0,
+          "scale": 0.999,
+          "max_non_neutral": 0.9977346060886724
+        },
+        {
+          "gain_index": 0,
+          "scale": 1.001,
+          "max_non_neutral": 0.9977347343780999
+        },
+        {
+          "gain_index": 1,
+          "scale": 0.999,
+          "max_non_neutral": 0.9977352142349167
+        },
+        {
+          "gain_index": 1,
+          "scale": 1.001,
+          "max_non_neutral": 0.9977341276295031
+        },
+        {
+          "gain_index": 2,
+          "scale": 0.999,
+          "max_non_neutral": 0.9977346739884222
+        },
+        {
+          "gain_index": 2,
+          "scale": 1.001,
+          "max_non_neutral": 0.9977346664622693
+        }
+      ],
+      "exploratory_pass": true
+    },
+    "PD": {
+      "fixture": "F1",
+      "gain_numerators": [
+        1000000,
+        0,
+        10000
+      ],
+      "neutral_count": 2,
+      "max_non_neutral": 1.0034536099094153,
+      "limit": 0.9995193463202389,
+      "poles": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.0
+        ],
+        [
+          -0.1599245000689553,
+          0.0
+        ],
+        [
+          -0.012011651429142376,
+          0.0
+        ],
+        [
+          0.07389277977969484,
+          0.0
+        ],
+        [
+          0.9549918841923792,
+          0.0
+        ],
+        [
+          1.0034536099094153,
+          0.0
+        ],
+        [
+          0.9964445615036835,
+          0.0
+        ]
+      ],
+      "jacobian": {
+        "relative": 3.900991341447353e-10,
+        "zero_absolute": 0.0
+      },
+      "translation_residual": 0.0,
+      "velocity_chain_residual": null,
+      "max_non_neutral_condition": 1854.5178856155862,
+      "gain_sensitivity": [
+        {
+          "gain_index": 0,
+          "scale": 0.999,
+          "max_non_neutral": 1.0034561553648318
+        },
+        {
+          "gain_index": 0,
+          "scale": 1.001,
+          "max_non_neutral": 1.0034510682212174
+        },
+        {
+          "gain_index": 1,
+          "scale": 0.999,
+          "max_non_neutral": 1.0034536099094153
+        },
+        {
+          "gain_index": 1,
+          "scale": 1.001,
+          "max_non_neutral": 1.0034536099094153
+        },
+        {
+          "gain_index": 2,
+          "scale": 0.999,
+          "max_non_neutral": 1.0034536592373584
+        },
+        {
+          "gain_index": 2,
+          "scale": 1.001,
+          "max_non_neutral": 1.003453560584076
+        }
+      ],
+      "exploratory_pass": false
+    }
+  },
+  "F6": {
+    "PID": {
+      "fixture": "F6",
+      "gain_numerators": [
+        500000,
+        8000000,
+        10000
+      ],
+      "neutral_count": 2,
+      "max_non_neutral": 0.998969690587213,
+      "limit": 0.9995193463202389,
+      "poles": [
+        [
+          0.04957388215440382,
+          0.0
+        ],
+        [
+          -3.9017766413702165e-05,
+          0.0
+        ],
+        [
+          0.13431693367689893,
+          0.0
+        ],
+        [
+          0.9189489263338323,
+          0.28105077366017794
+        ],
+        [
+          0.9189489263338323,
+          -0.28105077366017794
+        ],
+        [
+          0.9859167627731905,
+          0.020077757774136302
+        ],
+        [
+          0.9859167627731905,
+          -0.020077757774136302
+        ],
+        [
+          1.000000000000049,
+          1.01197416177414e-08
+        ],
+        [
+          1.000000000000049,
+          -1.01197416177414e-08
+        ],
+        [
+          0.998969690587213,
+          0.0
+        ]
+      ],
+      "jacobian": {
+        "relative": 8.876906258228159e-10,
+        "zero_absolute": 6.5177606186994834e-15
+      },
+      "translation_residual": 1.1368683772161603e-12,
+      "velocity_chain_residual": 2.220446049250313e-16,
+      "max_non_neutral_condition": 4183.966078338593,
+      "gain_sensitivity": [
+        {
+          "gain_index": 0,
+          "scale": 0.999,
+          "max_non_neutral": 0.998969672037791
+        },
+        {
+          "gain_index": 0,
+          "scale": 1.001,
+          "max_non_neutral": 0.9989697091375483
+        },
+        {
+          "gain_index": 1,
+          "scale": 0.999,
+          "max_non_neutral": 0.9989703831586386
+        },
+        {
+          "gain_index": 1,
+          "scale": 1.001,
+          "max_non_neutral": 0.9989689996410426
+        },
+        {
+          "gain_index": 2,
+          "scale": 0.999,
+          "max_non_neutral": 0.9989696916509582
+        },
+        {
+          "gain_index": 2,
+          "scale": 1.001,
+          "max_non_neutral": 0.9989696895237928
+        }
+      ],
+      "exploratory_pass": true
+    },
+    "PD": {
+      "fixture": "F6",
+      "gain_numerators": [
+        500000,
+        0,
+        10000
+      ],
+      "neutral_count": 2,
+      "max_non_neutral": 1.0057792254228703,
+      "limit": 0.9995193463202389,
+      "poles": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          -3.9017766572606305e-05,
+          0.0
+        ],
+        [
+          0.04957553226945538,
+          0.0
+        ],
+        [
+          0.13431714715539375,
+          0.0
+        ],
+        [
+          0.9159689606904684,
+          0.2801229074948646
+        ],
+        [
+          0.9159689606904684,
+          -0.2801229074948646
+        ],
+        [
+          0.9755552815135915,
+          0.0
+        ],
+        [
+          1.0057792254228703,
+          0.0
+        ],
+        [
+          0.9964804797389695,
+          0.0
+        ],
+        [
+          0.9999999999999442,
+          0.0
+        ]
+      ],
+      "jacobian": {
+        "relative": 8.483948174781528e-10,
+        "zero_absolute": 6.5177606186994834e-15
+      },
+      "translation_residual": 1.1368683772161603e-12,
+      "velocity_chain_residual": null,
+      "max_non_neutral_condition": 4149.06906769551,
+      "gain_sensitivity": [
+        {
+          "gain_index": 0,
+          "scale": 0.999,
+          "max_non_neutral": 1.0057821139679812
+        },
+        {
+          "gain_index": 0,
+          "scale": 1.001,
+          "max_non_neutral": 1.0057763398159922
+        },
+        {
+          "gain_index": 1,
+          "scale": 0.999,
+          "max_non_neutral": 1.0057792254228703
+        },
+        {
+          "gain_index": 1,
+          "scale": 1.001,
+          "max_non_neutral": 1.0057792254228703
+        },
+        {
+          "gain_index": 2,
+          "scale": 0.999,
+          "max_non_neutral": 1.0057794167717165
+        },
+        {
+          "gain_index": 2,
+          "scale": 1.001,
+          "max_non_neutral": 1.005779034095785
+        }
+      ],
+      "exploratory_pass": false
+    }
+  }
+}

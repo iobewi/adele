@@ -1,0 +1,18 @@
+{
+  "status": "frozen exploratory validation; not qualified",
+  "training_commit": "9b2e1650e6809eec1cfc35be738f3becb3938401",
+  "training_run_id": 51446618287,
+  "gain_denominator": 1000000,
+  "gains": {
+    "F1": [
+      1000000,
+      8000000,
+      10000
+    ],
+    "F6": [
+      500000,
+      8000000,
+      10000
+    ]
+  }
+}
