@@ -161,6 +161,26 @@ pub enum Error {
     UnsupportedInitialState(ContactStatus),
 }
 
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidParameter(name) => write!(f, "invalid parameter: {name}"),
+            Self::InvalidMounting => f.write_str("invalid sensor mounting"),
+            Self::InvalidGeometry => f.write_str("invalid contact geometry"),
+            Self::IllConditionedMassMatrix => f.write_str("ill-conditioned mass matrix"),
+            Self::NonfiniteState => f.write_str("nonfinite state"),
+            Self::NonfiniteLoads => f.write_str("nonfinite loads"),
+            Self::NonfiniteCalculation => f.write_str("nonfinite calculation"),
+            Self::ExcessiveSolveResidual => f.write_str("excessive solve residual"),
+            Self::UnsupportedInitialState(status) => {
+                write!(f, "unsupported initial state: {status:?}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
 /// Symmetric mass matrix in (axle displacement, pitch) coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MassMatrix {
@@ -169,10 +189,12 @@ pub struct MassMatrix {
     pub c_kg_m2: f64,
 }
 
-/// Validity flags, kept separate so simultaneous violations are visible.
+/// Validity flags. Adhesion is evaluated only with positive normal contact.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ContactStatus {
     pub lost_normal_contact: bool,
+    /// True only when normal force is positive and the adhesion limit is exceeded.
+    /// False with lost normal contact means not evaluated, not sufficient grip.
     pub exceeds_adhesion: bool,
     pub body_contact: bool,
     pub pitch_guard: bool,

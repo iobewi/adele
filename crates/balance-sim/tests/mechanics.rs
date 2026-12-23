@@ -271,6 +271,8 @@ fn contact_reports_unsupported_algebraic_state() {
     };
     let eval = model.evaluate(state, Loads::default()).unwrap();
     assert!(eval.contact.status.lost_normal_contact);
+    assert!(!eval.contact.status.exceeds_adhesion);
+    assert!(!eval.contact.status.is_supported());
 }
 
 type Field = fn(&mut Parameters) -> &mut Quantity;
@@ -492,4 +494,10 @@ fn point_envelope_is_explicitly_a_contact_probe() {
         model.validate_initial(State::default(), Loads::default()),
         Err(Error::UnsupportedInitialState(_))
     ));
+}
+
+#[test]
+fn error_implements_standard_error() {
+    let error: &dyn std::error::Error = &Error::InvalidParameter("body mass");
+    assert_eq!(error.to_string(), "invalid parameter: body mass");
 }

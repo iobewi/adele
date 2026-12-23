@@ -79,3 +79,10 @@ invalid initial state, not necessarily invalid body-fixed geometry.
 Subnormal scales can lose significant relative accuracy; construction is
 not an accuracy guarantee at arbitrary physical scales. Use normal,
 well-scaled SI configurations for trajectory work.
+
+### Error and contact semantics (SIM-02 O-3)
+
+When required normal force is nonpositive, adhesion is not evaluated:
+`exceeds_adhesion == false` in that case does not imply sufficient
+adhesion. Loss of normal contact independently makes the state unsupported.
+The error type implements the standard Rust error and display traits.
