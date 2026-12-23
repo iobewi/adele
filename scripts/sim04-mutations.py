@@ -111,19 +111,32 @@ temporal('exact m7: scheduler age non controle a la projection', 'scheduler', 'l
 temporal('exact m7: scheduler priorite transport avant fin', 'scheduler', 'Self::Transport { .. } => 6', 'Self::Transport { .. } => 1', 'scheduler', 'obsolete_transport_cannot_win')
 temporal('exact m7: scheduler charge appliquee trop tot', 'scheduler', 'plant.advance_to(model, motor, at, self.loads, limits)?', 'plant.advance_to(model, motor, at, next.queue.first_key_value().map_or(self.loads, |(_, a)| if let Action::Disturbance(l) = a { *l } else { self.loads }), limits)?', 'mechanics', 'time_cases::scheduler_external_inhibit_wins')
 
+# Exact R1 survivor semantics, reanchored to the R2 probe helper.
+temporal("m10: grazing check removed", "integrator", "        || possible_contact_return(start, first.end, second.end, trial.end)\n", "", "mechanics", "time_cases::m5_r2_archived")
+temporal("m10: curvature allowance removed", "integrator", "minimum <= 2.0 * (c[i] - d[i]).abs() + 0.5 * curvature", "minimum <= 0.0", "lib", "angular_margin_and_curvature_allowance")
+temporal("m10: half-step stages ignored", "integrator", "    probe_changed\n        || excessive_phase_excursion(start, first)", "    let _ = probe_changed; false\n        || excessive_phase_excursion(start, first)", "lib", "isolated_half_step_stage")
+temporal("m10: angular margin ignored", "integrator", "guard.value - state.pitch_rad.abs()", "{ let _ = state; guard.value }", "lib", "angular_margin_and_curvature_allowance")
+temporal("m10: jam monitor mutated on error", "integrator", "    let mut next = *monitor;\n    let result = advance_with(", "    let mut next = *monitor; monitor.observe(start_ns, command.rate_rad_s, 0.0).map_err(Error::Clock)?;\n    let result = advance_with(", "mechanics", "time_cases::r2_jam_monitor_rejects")
+temporal("m10: gap accepted", "integrator", "if monitor.time_ns() != start_ns {", "if monitor.time_ns() > start_ns {", "mechanics", "time_cases::r2_jam_monitor_rejects")
+temporal("R2: passive internal step cap removed", "integrator", "limits.max_step_ns.min(PASSIVE_MAX_STEP_NS)", "limits.max_step_ns", "mechanics", "time_cases::m5_r2_passive_step_limit")
+
+def test_args(target, filt):
+    selection = ["--lib"] if target == "lib" else ["--test", target]
+    return ["cargo", "test", "-p", "balance-sim", *selection, filt]
+
 failed = []
 with tempfile.TemporaryDirectory(prefix="adele-sim04-mutations-") as directory:
     work = Path(directory) / "workspace"
     shutil.copytree(ROOT, work, ignore=shutil.ignore_patterns(".git", "target", "__pycache__"))
     for target, filt in sorted({(m[-2], m[-1]) for m in M}):
-        subprocess.run(["cargo", "test", "-p", "balance-sim", "--test", target, filt], cwd=work, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(test_args(target, filt), cwd=work, check=True, stdout=subprocess.DEVNULL)
     for group, name, module, old, new, target, filt in M:
         source = work / f"crates/balance-sim/src/{module}.rs"
         original = source.read_text()
         if original.count(old) != 1:
             raise RuntimeError(f"mutation anchor not unique: {group}/{name}")
         source.write_text(original.replace(old, new))
-        result = subprocess.run(["cargo", "test", "-p", "balance-sim", "--test", target, filt], cwd=work, capture_output=True, text=True)
+        result = subprocess.run(test_args(target, filt), cwd=work, capture_output=True, text=True)
         log = result.stdout + result.stderr
         killed = result.returncode != 0 and "test result: FAILED" in log
         print(f"{group}/{name}: {'DETECTED' if killed else 'SURVIVED / BLOCKED'}", flush=True)

@@ -1899,3 +1899,197 @@ fn high_rate_step_stress_executes_exact_edges_and_reports_loss() {
         );
     }
 }
+
+#[test]
+fn m5_r2_archived_grazing_contacts_and_coarse_request() {
+    use balance_sim::motor::Passive;
+    let mut parameters = motor().parameters().clone();
+    parameters.passive = Some(Passive {
+        detent_nm: q(0.03),
+        friction_nm: q(0.005),
+        phase_rad: q(0.0),
+        smoothing_rad_s: q(0.01),
+    });
+    let motor = Motor::new(parameters).unwrap();
+    // Exact independent archive initial conditions A, C, D and the residual
+    // case E from piste_rasant2.out. Independent DOP853 roots are recorded
+    // by scripts/sim04-r2-oracle.py.
+    let cases = [
+        (
+            "A",
+            false,
+            0.12901890216152695,
+            [
+                -0.0014630601898446233,
+                0.0823679701969874,
+                -0.2547253880803886,
+                -1.9538542115641997,
+            ],
+            -0.15062733846409398,
+            1_980_000,
+            1_693_965_u64,
+        ),
+        (
+            "C",
+            false,
+            0.047973413397563676,
+            [
+                -0.0032243372492486585,
+                -0.034414073465391694,
+                -1.35708871172234,
+                1.9514864287299778,
+            ],
+            0.007253736138479704,
+            588_000,
+            313_379,
+        ),
+        (
+            "D",
+            true,
+            0.16195391376591176,
+            [
+                -0.006157630770201043,
+                -0.03021207003906238,
+                -1.349126430489973,
+                1.9300926288637053,
+            ],
+            0.007253736138479704,
+            588_000,
+            314_143,
+        ),
+        (
+            "E",
+            false,
+            0.02108138008177928,
+            [
+                0.0005667898784366066,
+                0.013290327212826605,
+                0.22894158218247584,
+                0.6843734707001942,
+            ],
+            0.040667443231117484,
+            1_547_000,
+            164_016,
+        ),
+    ];
+    for (name, f2_fixture, mu, [x, theta, v, omega], phase, end, expected) in cases {
+        let mut params = if f2_fixture { f2() } else { f1() };
+        params.static_friction = q(mu);
+        let model = Mechanics::new(params).unwrap();
+        let plant = Plant::Steppers {
+            model: &model,
+            motors: [&motor; 2],
+            commands: [Command {
+                enabled: true,
+                position_rad: phase,
+                rate_rad_s: 0.0,
+            }; 2],
+            loads: ExternalLoads::default(),
+            yaw: YawConstraint::None,
+        };
+        let initial = State {
+            position_m: x,
+            pitch_rad: theta,
+            velocity_m_s: v,
+            pitch_rate_rad_s: omega,
+        };
+        for step in [2_000_000, 1_000_000, 500_000, 100_000, 50_000, 10_000] {
+            let result = advance(plant, initial, 0, end, limits(step)).unwrap();
+            let stop = result
+                .termination
+                .unwrap_or_else(|| panic!("case {name}, step {step}: missed event"));
+            assert!(stop.contact.status.exceeds_adhesion);
+            assert!(result.sample.mechanics.contact.status.is_supported());
+            assert_eq!(stop.first_unsupported_ns, result.time_ns + 1);
+            let deviation = stop.first_unsupported_ns.abs_diff(expected);
+            assert!(deviation <= 1_000, "{name}, step {step}: {deviation} ns");
+            assert!(stop.contact.tangential_n.abs() - stop.contact.adhesion_limit_n <= 1e-4);
+            println!(
+                "M5 R2 {name} h={step}: root={} ns, trials={}",
+                stop.first_unsupported_ns, result.trials
+            );
+        }
+    }
+}
+
+#[test]
+fn m5_r2_passive_step_limit_preserves_budget() {
+    use balance_sim::motor::Passive;
+    let model = Mechanics::new(f1()).unwrap();
+    let mut parameters = motor().parameters().clone();
+    parameters.passive = Some(Passive {
+        detent_nm: q(0.03),
+        friction_nm: q(0.005),
+        phase_rad: q(0.0),
+        smoothing_rad_s: q(0.01),
+    });
+    let motor = Motor::new(parameters).unwrap();
+    let plant = Plant::Steppers {
+        model: &model,
+        motors: [&motor; 2],
+        commands: [Command::default(); 2],
+        loads: ExternalLoads::default(),
+        yaw: YawConstraint::None,
+    };
+    let run = |h| advance(plant, State::default(), 0, 2_000_000, limits(h)).unwrap();
+    let default = run(100_000);
+    let coarse = run(2_000_000);
+    assert_eq!(coarse.state, default.state);
+    assert_eq!(coarse.accepted_steps, 20);
+    assert_eq!(coarse.trials, 60);
+    assert!(matches!(
+        advance(
+            plant,
+            State::default(),
+            0,
+            2_000_000,
+            Limits {
+                max_step_ns: 2_000_000,
+                max_trials: 59,
+            },
+        ),
+        Err(Error::TrialBudget)
+    ));
+}
+
+#[test]
+fn r2_jam_monitor_rejects_gaps_and_rolls_back_on_error() {
+    use balance_sim::constraint::{JamMonitor, Mode};
+    use balance_sim::integrator::advance_monitored_jam;
+    let model = Mechanics::new(f1()).unwrap();
+    let motor = motor();
+    let plant = Plant::Constrained {
+        model: &model,
+        mode: Mode::Jam {
+            motor: &motor,
+            command: Command {
+                enabled: true,
+                position_rad: 0.0,
+                rate_rad_s: 5.0,
+            },
+            loads: ExternalLoads::default(),
+        },
+    };
+    let mut monitor = JamMonitor::new(0);
+    let before = monitor;
+    assert!(matches!(
+        advance_monitored_jam(plant, State::default(), 1, 10, limits(100), &mut monitor),
+        Err(Error::TimeRegression)
+    ));
+    assert_eq!(monitor, before);
+    assert!(matches!(
+        advance_monitored_jam(
+            plant,
+            State::default(),
+            0,
+            1_000_000,
+            Limits {
+                max_step_ns: 100_000,
+                max_trials: 1,
+            },
+            &mut monitor,
+        ),
+        Err(Error::TrialBudget)
+    ));
+    assert_eq!(monitor, before);
+}

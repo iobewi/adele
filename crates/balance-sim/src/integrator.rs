@@ -8,10 +8,15 @@ use crate::mechanics::{self, Contact, ContactStatus, Evaluation, Loads, Mechanic
 use crate::motor::{self, Command, ExternalLoads, Motor, YawConstraint};
 
 const SECOND_NS: f64 = 1_000_000_000.0;
+// Passive detent and smoothed Coulomb friction can vary substantially inside
+// a coarse step even when the electrical phase stays in one region.
+const PASSIVE_MAX_STEP_NS: u32 = 100_000;
 
 /// Integration limits. One nanosecond is the event bracket resolution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
+    /// Requested upper bound. Passive stepper dynamics use at most 100 us
+    /// internally, and event/error controls can subdivide further.
     pub max_step_ns: u32,
     pub max_trials: u32,
 }
@@ -336,6 +341,9 @@ fn contact_margins(p: Point) -> [f64; 4] {
 /// exclusively on RK stage states (which are not trajectory samples).
 /// A quadratic interior minimum, with a discrepancy allowance from the two
 /// endpoint estimates, triggers subdivision even without a sampled violation.
+/// Include minima slightly outside the fitted interval and a curvature-based
+/// allowance for nonquadratic contact evolution. These are conservative
+/// sampled heuristics, not certified bounds on all continuous trajectories.
 fn possible_contact_return(start: Point, mid: Point, end: Point, coarse: Point) -> bool {
     let a = contact_margins(start);
     let b = contact_margins(mid);
@@ -344,9 +352,9 @@ fn possible_contact_return(start: Point, mid: Point, end: Point, coarse: Point) 
     (0..a.len()).any(|i| {
         let curvature = a[i] * 0.5 + c[i] * 0.5 - b[i];
         let slope = c[i] * 0.5 - a[i] * 0.5;
-        if curvature > 0.0 && slope.abs() < 2.0 * curvature {
+        if curvature > 0.0 && slope.abs() < 3.0 * curvature {
             let minimum = b[i] - (slope / curvature) * slope * 0.25;
-            minimum <= 2.0 * (c[i] - d[i]).abs()
+            minimum <= 2.0 * (c[i] - d[i]).abs() + 0.5 * curvature
         } else {
             false
         }
@@ -360,6 +368,28 @@ fn excessive_local_error(coarse: State, fine: State, fraction: f64) -> bool {
         let roundoff = (32.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0)).min(1e-7);
         (a - b).abs() > (1e-7 * fraction).max(roundoff)
     })
+}
+
+// Keep the full set of independently sampled half-step checks together.
+fn probe_uncertain(
+    start: Point,
+    trial: &Trial,
+    first: &Trial,
+    second: &Trial,
+    fraction: f64,
+) -> bool {
+    let probe_changed = first
+        .stages
+        .iter()
+        .chain(std::iter::once(&first.end))
+        .chain(second.stages.iter())
+        .chain(std::iter::once(&second.end))
+        .any(|&p| changed(start, p));
+    probe_changed
+        || excessive_phase_excursion(start, first)
+        || excessive_phase_excursion(start, second)
+        || possible_contact_return(start, first.end, second.end, trial.end)
+        || excessive_local_error(trial.state, second.state, fraction)
 }
 
 /// Advance a segment until the requested timestamp or the first bracketed
@@ -496,7 +526,19 @@ fn advance_with<'a>(
     if end_ns < start_ns {
         return Err(Error::TimeRegression);
     }
-    let initial_sample = plant_at(0.0).evaluate(initial)?;
+    let initial_plant = plant_at(0.0);
+    // Retain the requested coarse step for smooth mechanical convergence
+    // tests. Restrict only free stepper trajectories with passive dynamics;
+    // all actual RK4 trials still count against the caller's budget.
+    let max_step_ns = match initial_plant {
+        Plant::Steppers { motors, .. }
+            if motors.iter().any(|motor| motor.parameters().passive.is_some()) =>
+        {
+            limits.max_step_ns.min(PASSIVE_MAX_STEP_NS)
+        }
+        _ => limits.max_step_ns,
+    };
+    let initial_sample = initial_plant.evaluate(initial)?;
     let mut result = Advance {
         time_ns: start_ns,
         state: initial,
@@ -527,7 +569,7 @@ fn advance_with<'a>(
                 remaining = remaining.min(deadline - result.time_ns);
             }
         }
-        let mut dt = remaining.min(u64::from(limits.max_step_ns)) as u32;
+        let mut dt = remaining.min(u64::from(max_step_ns)) as u32;
         loop {
             if result.trials >= limits.max_trials {
                 return Err(Error::TrialBudget);
@@ -597,23 +639,13 @@ fn advance_with<'a>(
                     }
                     Err(error) => return Err(error),
                 };
-                let probe_changed = first
-                    .stages
-                    .iter()
-                    .chain(std::iter::once(&first.end))
-                    .chain(second.stages.iter())
-                    .chain(std::iter::once(&second.end))
-                    .any(|&p| changed(result.sample, p));
-                let uncertain = probe_changed
-                    || excessive_phase_excursion(result.sample, &first)
-                    || excessive_phase_excursion(result.sample, &second)
-                    || possible_contact_return(result.sample, first.end, second.end, trial.end)
-                    || excessive_local_error(
-                        trial.state,
-                        second.state,
-                        f64::from(dt) / (end_ns - start_ns) as f64,
-                    );
-                if uncertain {
+                if probe_uncertain(
+                    result.sample,
+                    &trial,
+                    &first,
+                    &second,
+                    f64::from(dt) / (end_ns - start_ns) as f64,
+                ) {
                     if dt > 1 {
                         dt /= 2;
                         continue;
@@ -673,4 +705,86 @@ fn advance_with<'a>(
 /// Contact flags at the diagnostic side of a termination bracket.
 pub fn termination_status(result: &Advance) -> Option<ContactStatus> {
     result.termination.map(|event| event.contact.status)
+}
+
+#[cfg(test)]
+mod contact_probe_tests {
+    use super::*;
+    use crate::mechanics::{Mounting, MountingProvenance, Parameters, Quantity};
+
+    fn model() -> Mechanics {
+        let q = Quantity::synthetic;
+        Mechanics::new(Parameters {
+            body_mass_kg: q(2.0),
+            wheel_mass_kg: q(0.5),
+            wheel_inertia_kg_m2: q(0.001),
+            body_inertia_com_kg_m2: q(0.03),
+            com_forward_m: q(0.0),
+            com_height_m: q(0.15),
+            wheel_radius_m: q(0.05),
+            track_width_m: q(0.25),
+            gravity_m_s2: q(9.80665),
+            translation_damping_n_s_m: q(0.0),
+            pitch_damping_nm_s_rad: q(0.0),
+            relative_damping_nm_s_rad: q(0.0),
+            rolling_resistance_n: q(0.0),
+            rolling_smoothing_m_s: q(0.01),
+            static_friction: q(1.0),
+            imu_offset_m: [q(0.0); 3],
+            imu_mounting: Mounting {
+                sensor_axes_in_body: [1, 2, 3],
+                provenance: MountingProvenance::Synthetic,
+            },
+            body_vertices_m: vec![[q(0.0), q(0.0), q(0.0)]],
+            pitch_guard_rad: Some(q(0.1)),
+        })
+        .unwrap()
+    }
+
+    fn point(model: &Mechanics, pitch_rad: f64) -> Point {
+        Plant::Mechanics {
+            model,
+            loads: Loads::default(),
+        }
+        .evaluate(State {
+            pitch_rad,
+            ..State::default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn angular_margin_and_curvature_allowance_preserve_near_contact() {
+        let model = model();
+        // These are supported, actual evaluated states rather than claimed
+        // samples from a trajectory. The interior guard margin is positive
+        // but small relative to the curvature: request further sampling.
+        for sign in [-1.0, 1.0] {
+            let a = point(&model, sign * 0.098);
+            let b = point(&model, sign * 0.0999);
+            let c = point(&model, sign * 0.098);
+            assert!([a, b, c].into_iter().all(supported));
+            assert!(possible_contact_return(a, b, c, c));
+        }
+    }
+
+    #[test]
+    fn isolated_half_step_stage_violation_requires_subdivision() {
+        let model = model();
+        let good = point(&model, 0.0);
+        let bad = point(&model, 0.11);
+        assert!(supported(good));
+        assert!(!supported(bad));
+        let trial = |stages| Trial {
+            state: State::default(),
+            end: good,
+            stages,
+            work: 0.0,
+        };
+        let coarse = trial([good; 3]);
+        let first = trial([good, bad, good]);
+        let second = trial([good; 3]);
+        assert!(probe_uncertain(good, &coarse, &first, &second, 1.0));
+        assert!(!probe_uncertain(good, &coarse, &second, &second, 1.0));
+    }
 }

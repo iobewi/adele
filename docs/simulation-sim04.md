@@ -260,3 +260,28 @@ replayable evidence separately from user-facing documentation.
 8. Rustfmt, Clippy strict debug/release, debug/release workspace tests,
    strict Rustdoc, RISC-V and Xtensa builds, exact GitHub CI; report
    numerical maxima and all residual observations versus frozen limits.
+
+## SIM-04-R2 — differential contact-event correction
+
+The R1 independent replay confirmed M-1, M-3, the N1 state accuracy and
+m-1/m-7/m-8/m-9. M5/N1 still failed on grazing adhesion excursions.
+R2 keeps the 2 ms public maximum and the frozen M5 tolerances. For free
+stepper segments with a passive model the effective maximum is 100 us,
+including when 2 ms is requested; the requested maximum remains unchanged
+for purely mechanical and other segments. Step and trial counts describe
+the actual subdivision; all probe trials consume the same budget.
+
+The near-contact predictor searches a wider neighborhood of the fitted
+parabolic minimum and adds a curvature-dependent uncertainty allowance.
+This is a sampled numerical guard, not a proof of a continuous enclosure.
+Do not infer universal detection of arbitrarily narrow excursions.
+
+Permanent regressions use the exact R1 archive initial conditions A, C,
+D and E (the remaining failure of the independent experimental patch).
+The optional DOP853 oracle `scripts/sim04-r2-oracle.py` reproduces their
+first unsupported ticks: 1693965, 313379, 314143 and 164016 ns, respectively.
+The two independent reference resolutions agree within 0.1 ns. Additional
+tests cover the six non-equivalent m-10 mutations and the passive
+subdivision budget. Requalification is limited to Q01/Q05/Q06, targeted
+mutations, and exact-candidate CI; earlier verdicts remain subject to the
+differential integrity check.
