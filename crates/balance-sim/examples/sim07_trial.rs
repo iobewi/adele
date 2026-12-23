@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         HORIZON_NS,
     )?;
     println!(
-        "{:?};{};{};{};{};{};{};{};{};{};{};{};{};{};{}",
+        "{:?};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}",
         trial.stop,
         trial.duration_ns,
         trial.arm_ns,
@@ -45,7 +45,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         trial.peak_velocity_m_s,
         trial.final_state.position_m,
         trial.final_state.velocity_m_s,
-        trial.settling_ns.map_or(-1, |ns| ns as i64)
+        trial.settling_ns.map_or(-1, |ns| ns as i64),
+        trial.speed_bound_ns,
+        trial.slew_bound_ns,
+        trial.torque_bound_ns
     );
     if let Some(path) = args.get(6) {
         let mut writer = BufWriter::new(std::fs::File::create(path)?);

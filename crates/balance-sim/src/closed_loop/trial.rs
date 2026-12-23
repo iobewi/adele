@@ -1,7 +1,7 @@
 //! Nominal causal closed loop. True kinematics are used only by the virtual IMU
 //! and diagnostic recorder; motor demand comes only from the production adapter.
 use super::{mechanics, motor, schedule, Fixture, Gains, FREQUENCY_HZ, MAX_STEPS_S, SLEW_RAD_S2};
-use crate::constraint::Mode;
+use crate::constraint::{Mode, Reaction};
 use crate::control_adapter::{Adapter, Event, Fault};
 use crate::drive::Drive;
 use crate::integrator::{self, Limits, Plant, Point};
@@ -57,6 +57,12 @@ pub struct Trial {
     pub settling_ns: Option<u64>,
     pub applied_samples: u64,
     pub saturated_samples: u64,
+    /// Occupancy of the command speed bound, distinct from PID clipping.
+    pub speed_bound_ns: u64,
+    /// Time spent approaching a requested speed rather than holding it.
+    pub slew_bound_ns: u64,
+    /// Knot-sampled torque envelope occupancy, diagnostic approximation.
+    pub torque_bound_ns: u64,
     pub trace: Vec<Trace>,
 }
 
@@ -77,6 +83,23 @@ fn truth(model: &Mechanics, state: State, point: Point) -> Result<Ideal> {
         model,
         Kinematics::from_supported(state, point.mechanics)?,
     )?)
+}
+
+fn torque_bound(point: Point) -> bool {
+    if let Some(Reaction::IdealTorque {
+        per_wheel_nm,
+        available_nm,
+    }) = point.reaction
+    {
+        return per_wheel_nm.abs() >= available_nm;
+    }
+    point.motors.is_some_and(|samples| {
+        samples.iter().any(|sample| {
+            !sample.rotor_in_domain
+                || !sample.command_in_domain
+                || sample.electromagnetic_nm.abs() >= sample.available_nm
+        })
+    })
 }
 
 fn common_rate(command: VelocityCommand) -> Result<i32> {
@@ -252,6 +275,16 @@ impl Actuator {
         Ok(())
     }
 
+    fn inhibit(&mut self) -> Result<()> {
+        match self {
+            Self::Ideal(clock) => clock.disable(),
+            Self::Dynamic(drive) => {
+                drive.authorize(false, 0)?;
+            }
+        }
+        Ok(())
+    }
+
     fn point(&mut self, model: &Mechanics, motor: &Motor, state: State, at: u64) -> Result<Point> {
         match self {
             Self::Ideal(clock) => {
@@ -391,6 +424,9 @@ pub fn run(
         settling_ns: Some(0),
         applied_samples: 0,
         saturated_samples: 0,
+        speed_bound_ns: 0,
+        slew_bound_ns: 0,
+        torque_bound_ns: 0,
         trace: Vec::new(),
     };
     let mut rms_integral = 0.0;
@@ -407,9 +443,20 @@ pub fn run(
         let watchdog = adapter
             .watchdog_deadline_ns()?
             .is_some_and(|deadline| deadline == next);
-        let segment = actuator.advance(&model, &motor, state, at, next, watchdog)?;
-        let dt = (segment.time_ns - at) as f64 * 1e-9;
         let demand = adapter.demand().map(common_rate).transpose()?.unwrap_or(0);
+        let initial_rate = actuator.rate();
+        let segment = actuator.advance(&model, &motor, state, at, next, watchdog)?;
+        let interval_ns = segment.time_ns - at;
+        let dt = interval_ns as f64 * 1e-9;
+        if demand.unsigned_abs() == MAX_STEPS_S as u32 {
+            result.speed_bound_ns += interval_ns;
+        }
+        if (initial_rate - f64::from(demand)).abs() > 1e-9 {
+            result.slew_bound_ns += interval_ns;
+        }
+        if torque_bound(segment.left) {
+            result.torque_bound_ns += interval_ns;
+        }
         result.effort_steps2_s += f64::from(demand).powi(2) * dt;
         let previous = state.pitch_rad.to_degrees();
         state = segment.state;
@@ -442,8 +489,20 @@ pub fn run(
             rms_duration += interval;
         }
         if let Some(stop) = segment.stop {
-            adapter.inhibit_at(at)?;
+            let events = adapter.inhibit_at(at)?;
+            if stop == Stop::Slip {
+                actuator.inhibit()?;
+            }
             result.stop = stop;
+            result.trace.push(Trace {
+                time_ns: elapsed,
+                truth: state,
+                observation: None,
+                events,
+                applied_steps_s: None,
+                executed_steps_s: 0.0,
+                pid: None,
+            });
             break;
         }
         let (observation, events) = pipeline.advance_to(
@@ -454,6 +513,7 @@ pub fn run(
             false,
         )?;
         if let Some(fault) = adapter.fault() {
+            actuator.inhibit()?;
             result.stop = Stop::Control(fault);
             result.trace.push(Trace {
                 time_ns: elapsed,

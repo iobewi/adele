@@ -56,7 +56,8 @@ The script does not use held-out results to select gains.
 
 Training evidence: `sim07-training.csv`, GitHub Actions run 231
 (51446618287), head `9b2e1650e6809eec1cfc35be738f3becb3938401`.
-The Rust runner is source-identical since that training commit. Only the two
+The subsequent runner changes add limit diagnostics and explicit terminal
+inhibition; gains remain frozen without looking at reserved scenarios. Only the two
 training release angles were used. All 24 ideal PID trials met the angular
 trajectory screen, as did 18 of 24 dynamic PID trials. All 48 PD runs failed
 (including repeated PD configurations), via supervision, infeasibility or slip.
@@ -72,3 +73,12 @@ modal proof, nor does low measured translation confer position control.
 
 The `sim07-validation` CI job builds a freeze manifest from these committed
 gains and the exact code/evidence hashes before running any held-out angle.
+
+Limit metrics are duration counters in nanoseconds: requested speed-bound
+occupancy, causal slew-bound occupancy between calendar knots, and
+endpoint-sampled torque envelope occupancy. They are reported separately
+from actual production PID saturation counts. Torque occupancy is a
+knot-sampled diagnostic, not independently established continuous-time
+clipping duration. The terminal slip/control-fault path explicitly inhibits
+the actuator. Tests use training angles only; the mutation script exercises
+polarity, slew diagnostics, field damping and angle partition.
