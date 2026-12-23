@@ -532,7 +532,9 @@ fn advance_with<'a>(
     // all actual RK4 trials still count against the caller's budget.
     let max_step_ns = match initial_plant {
         Plant::Steppers { motors, .. }
-            if motors.iter().any(|motor| motor.parameters().passive.is_some()) =>
+            if motors
+                .iter()
+                .any(|motor| motor.parameters().passive.is_some()) =>
         {
             limits.max_step_ns.min(PASSIVE_MAX_STEP_NS)
         }
