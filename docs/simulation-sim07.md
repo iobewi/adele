@@ -28,7 +28,18 @@ to the simulation/diagnostics and observations delivered through SIM-06.
 
 Unqualified implementation increment. Local Rust toolchain unavailable;
 no C2/C3 verdict, selected gain sets, modal poles, held-out trials or motion
-characterization are claimed. Modal surrogate/Jacobian validation, complete
+characterization are claimed. The exploratory smooth surrogate `scripts/sim07-modal.py` uses a constant
+1/416 s interval, a fully confident linearized estimator, causal filter
+states and the 109 us delayed command. F1 uses the small-amplitude limit
+of the relative-speed constraint, including the acceleration impulse
+at the rate transition; F6 integrates the linearized phase spring and
+relative damping. The reference Jacobian uses a matrix exponential and
+is compared to central differences through an RK4 integration. Nominal
+exploration is not a qualified sampled-data modal proof: in particular
+the rational timestamp microsecond alternation, quantization, switching
+and impulse-limit assumptions require further review.
+
+Full modal validation, complete
 limitation fractions, failure classification, mutation campaign and final
 qualification are still required. Historical observations m-2, m-3, m-4 and
 m-11 remain tracked in SIM-06; no closure is claimed here. The STEP file,

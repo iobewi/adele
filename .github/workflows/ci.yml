@@ -32,10 +32,6 @@ jobs:
       - run: python3 scripts/sim06-mutations.py
       - run: cargo test -p pid-core --test observability -- --nocapture
       - run: cargo test --release --workspace
-      - name: SIM-07 preliminary training sweep (not C2/C3)
-        run: |
-          python3 scripts/sim07-search.py --output /tmp/sim07-training.csv --kp 250000 500000 1000000 --ki 4000000 8000000 --kd 10000 50000
-          cat /tmp/sim07-training.csv
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
       - run: cargo check -p pid-core -p attitude-estimator -p balance-control --target riscv32imafc-unknown-none-elf
       - run: cargo check --release -p pid-core -p attitude-estimator -p balance-control --target riscv32imafc-unknown-none-elf
@@ -51,3 +47,15 @@ jobs:
       - run: bash scripts/install-xtensa.sh "$RUNNER_TEMP/adele-esp"
       - run: cargo +esp build -p pid-core -p attitude-estimator -p balance-control --target xtensa-esp32s3-none-elf -Zbuild-std=core
       - run: cargo +esp build --release -p pid-core -p attitude-estimator -p balance-control --target xtensa-esp32s3-none-elf -Zbuild-std=core
+
+  sim07-training:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: SIM-07 preliminary training sweep (not C2/C3)
+        run: |
+          python3 scripts/sim07-search.py --output /tmp/sim07-training.csv --kp 250000 500000 1000000 --ki 4000000 8000000 --kd 10000 50000
+          cat /tmp/sim07-training.csv
