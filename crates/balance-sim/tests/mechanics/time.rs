@@ -1,0 +1,509 @@
+use super::{f1, f2, near, q};
+use balance_sim::clock::{periodic_deadline_ns, PulseClock, Synchronism};
+use balance_sim::integrator::{advance, Error, Limits, Plant};
+use balance_sim::mechanics::{Loads, Mechanics, State};
+use balance_sim::motor::{
+    Command, ElectricalConfiguration, Error as MotorError, ExternalLoads, Knot, Motor, Parameters,
+    PhaseStatus, TorqueCurve, YawConstraint,
+};
+
+fn mechanical(model: &Mechanics) -> Plant<'_> {
+    Plant::Mechanics {
+        model,
+        loads: Loads::default(),
+    }
+}
+
+fn limits(max_step_ns: u32) -> Limits {
+    Limits {
+        max_step_ns,
+        ..Limits::default()
+    }
+}
+
+#[test]
+fn m1_and_n2_uniform_translation_integrated() {
+    let model = Mechanics::new(f1()).unwrap();
+    let initial = State {
+        velocity_m_s: 0.1,
+        ..State::default()
+    };
+    let one = advance(mechanical(&model), initial, 0, 1_000_000_000, limits(100_000)).unwrap();
+    assert!(one.termination.is_none());
+    near(one.state.position_m, 0.1, 1e-10);
+    near(one.state.velocity_m_s, 0.1, 1e-10);
+    near(one.state.pitch_rad, 0.0, 1e-12);
+    let long = advance(
+        mechanical(&model),
+        initial,
+        0,
+        60_000_000_000,
+        limits(100_000),
+    )
+    .unwrap();
+    assert!(long.termination.is_none());
+    near(long.state.position_m, 6.0, 1e-8);
+    near(long.state.pitch_rad, 0.0, 1e-12);
+    near(long.state.velocity_m_s, 0.1, 1e-10);
+}
+
+#[test]
+fn m3_small_angle_growth_and_mirror_symmetry() {
+    let model = Mechanics::new(f1()).unwrap();
+    let lambda = (2.9_f64 * 2.0 * 9.80665 * 0.15 / (2.9 * 0.075 - 0.3 * 0.3)).sqrt();
+    for theta in [-1e-5, 1e-5] {
+        let start = State {
+            pitch_rad: theta,
+            ..State::default()
+        };
+        let result = advance(mechanical(&model), start, 0, 100_000_000, limits(100_000)).unwrap();
+        assert!(result.termination.is_none());
+        let oracle = theta * (lambda * 0.1).cosh();
+        near(result.state.pitch_rad / oracle, 1.0, 1e-5);
+        assert!(result.state.pitch_rad.abs() > theta.abs());
+    }
+    for theta in [0.05, 0.5] {
+        let run = |sign| {
+            advance(
+                mechanical(&model),
+                State {
+                    pitch_rad: sign * theta,
+                    ..State::default()
+                },
+                0,
+                1_000_000_000,
+                limits(100_000),
+            )
+            .unwrap()
+        };
+        let pos = run(1.0);
+        let neg = run(-1.0);
+        assert_eq!(pos.time_ns, neg.time_ns);
+        near(pos.state.pitch_rad, -neg.state.pitch_rad, 1e-8);
+        near(pos.state.position_m, -neg.state.position_m, 1e-8);
+        near(pos.state.pitch_rate_rad_s, -neg.state.pitch_rate_rad_s, 1e-8);
+        near(pos.state.velocity_m_s, -neg.state.velocity_m_s, 1e-8);
+        assert!(pos.termination.is_some());
+        assert!(neg.termination.is_some());
+    }
+}
+
+#[test]
+fn m4_conservative_energy_and_dissipative_work_balance() {
+    let initial = State {
+        pitch_rad: 0.05,
+        velocity_m_s: 0.1,
+        pitch_rate_rad_s: 0.1,
+        ..State::default()
+    };
+    for (params, conservative) in [(f1(), true), (f2(), false)] {
+        let model = Mechanics::new(params).unwrap();
+        let plant = mechanical(&model);
+        let reference = plant.evaluate(initial).unwrap();
+        let mut state = initial;
+        let mut energy = reference.energy_j;
+        let mut work = 0.0;
+        for i in 0..2000 {
+            let t = i * 100_000;
+            let run = advance(plant, state, t, t + 100_000, limits(100_000)).unwrap();
+            assert!(run.termination.is_none());
+            if !conservative {
+                assert!(run.sample.energy_j <= energy + 1e-10);
+            }
+            energy = run.sample.energy_j;
+            work += run.work_j;
+            state = run.state;
+            if conservative {
+                near(energy, reference.energy_j, 1e-8);
+                near(
+                    run.sample.mechanics.generalized_momentum_kg_m_s,
+                    reference.mechanics.generalized_momentum_kg_m_s,
+                    1e-8,
+                );
+            }
+        }
+        near(energy - reference.energy_j, work, 1e-7);
+    }
+}
+
+#[test]
+fn m5_initial_invalid_and_adhesion_event_bracket() {
+    let mut params = f1();
+    params.static_friction = q(0.05);
+    let model = Mechanics::new(params).unwrap();
+    let plant = mechanical(&model);
+    let run = advance(
+        plant,
+        State {
+            pitch_rad: 0.05,
+            ..State::default()
+        },
+        0,
+        1_000_000_000,
+        limits(100_000),
+    )
+    .unwrap();
+    let stop = run.termination.unwrap();
+    assert!(stop.contact.status.exceeds_adhesion);
+    assert_eq!(stop.first_unsupported_ns, run.time_ns + 1);
+    assert!(run.sample.mechanics.contact.status.is_supported());
+    near(
+        stop.contact.tangential_n.abs(),
+        stop.contact.adhesion_limit_n,
+        1e-4,
+    );
+    let invalid = advance(
+        plant,
+        State {
+            pitch_rad: 1.1,
+            ..State::default()
+        },
+        7,
+        100_000,
+        Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(invalid.accepted_steps, 0);
+    assert_eq!(invalid.termination.unwrap().first_unsupported_ns, 7);
+}
+
+fn motor() -> Motor {
+    let curve = || {
+        TorqueCurve::new(
+            [(0.0, 0.3), (10.0, 0.15), (30.0, 0.0)]
+                .into_iter()
+                .map(|(speed, torque)| Knot {
+                    speed_rad_s: q(speed),
+                    torque_nm: q(torque),
+                })
+                .collect(),
+        )
+        .unwrap()
+    };
+    Motor::new(Parameters {
+        full_steps: 200,
+        microsteps: 16,
+        electrical: ElectricalConfiguration {
+            mode: "synthetic F6".into(),
+            current_a: q(1.0),
+            voltage_v: q(5.0),
+        },
+        rotor_curve: curve(),
+        command_curve: curve(),
+        field_damping_nm_s_rad: q(0.05),
+        passive: None,
+    })
+    .unwrap()
+}
+
+type V = [f64; 4];
+
+fn as_vector(s: State) -> V {
+    [s.position_m, s.pitch_rad, s.velocity_m_s, s.pitch_rate_rad_s]
+}
+
+// Independent frozen-fixture Newton-Euler elimination; no production
+// mechanics, motor, or integration routine used by this reference.
+fn reference_rhs(y: V, fixture: u8) -> V {
+    let [x, theta, v, omega] = y;
+    let offset = if fixture == 2 { 0.02 } else { 0.0 };
+    let z = 0.15 * theta.cos() - offset * theta.sin();
+    let p = offset * theta.cos() + 0.15 * theta.sin();
+    let rotor_rate = 20.0 * v - omega;
+    let (force, moment, torque) = match fixture {
+        2 => (
+            -0.2 * v - 0.1 * (100.0 * v).tanh(),
+            -0.01 * omega,
+            -0.005 * rotor_rate,
+        ),
+        6 => {
+            let speed = rotor_rate.abs();
+            let cap = if speed <= 10.0 {
+                0.3 - 0.015 * speed
+            } else if speed <= 30.0 {
+                (30.0 - speed) * 0.0075
+            } else {
+                0.0
+            };
+            let delta = 50.0 * (-0.01 - (20.0 * x - theta));
+            let torque = cap * delta.sin() - 0.05 * rotor_rate;
+            (0.0, 0.0, 2.0 * torque.max(-cap).min(cap))
+        }
+        _ => (0.0, 0.0, 0.0),
+    };
+    let wheel_translation = 20.0 * torque + force;
+    let body_rotation = 2.0 * 9.80665 * p - torque + moment;
+    let arm_mass = 2.0 * z;
+    let inertia = 0.03 + 2.0 * (offset * offset + 0.15 * 0.15);
+    let total_force = wheel_translation + 2.0 * p * omega * omega;
+    // Eliminate lateral axle acceleration first; back substitute into translation.
+    let alpha = (body_rotation - arm_mass * total_force / 2.9)
+        / (inertia - arm_mass * arm_mass / 2.9);
+    let acceleration = (total_force - arm_mass * alpha) / 2.9;
+    [v, omega, acceleration, alpha]
+}
+
+// Fifth-order Cash-Karp reference, small fixed step. Different stages and
+// independent RHS, checked at two resolutions for reference convergence.
+fn reference(initial: State, fixture: u8, end: u64, step: u64) -> V {
+    let mut y = as_vector(initial);
+    let h = step as f64 * 1e-9;
+    assert_eq!(end % step, 0);
+    for _ in 0..end / step {
+        let k1 = reference_rhs(y, fixture);
+        let stage = |terms: &[(f64, V)]| {
+            std::array::from_fn(|i| {
+                y[i] + h * terms.iter().map(|(a, k)| a * k[i]).sum::<f64>()
+            })
+        };
+        let k2 = reference_rhs(stage(&[(1.0 / 5.0, k1)]), fixture);
+        let k3 = reference_rhs(stage(&[(3.0 / 40.0, k1), (9.0 / 40.0, k2)]), fixture);
+        let k4 = reference_rhs(
+            stage(&[(3.0 / 10.0, k1), (-9.0 / 10.0, k2), (6.0 / 5.0, k3)]),
+            fixture,
+        );
+        let k5 = reference_rhs(
+            stage(&[
+                (-11.0 / 54.0, k1),
+                (5.0 / 2.0, k2),
+                (-70.0 / 27.0, k3),
+                (35.0 / 27.0, k4),
+            ]),
+            fixture,
+        );
+        let k6 = reference_rhs(
+            stage(&[
+                (1631.0 / 55296.0, k1),
+                (175.0 / 512.0, k2),
+                (575.0 / 13824.0, k3),
+                (44275.0 / 110592.0, k4),
+                (253.0 / 4096.0, k5),
+            ]),
+            fixture,
+        );
+        y = stage(&[
+            (37.0 / 378.0, k1),
+            (250.0 / 621.0, k3),
+            (125.0 / 594.0, k4),
+            (512.0 / 1771.0, k6),
+        ]);
+    }
+    y
+}
+
+fn difference(a: V, b: V) -> f64 {
+    a.into_iter()
+        .zip(b)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f64, f64::max)
+}
+
+#[test]
+fn n1_smooth_reference_and_order() {
+    for fixture in [1, 2] {
+        let model = Mechanics::new(if fixture == 1 { f1() } else { f2() }).unwrap();
+        let initial = State {
+            pitch_rad: 0.05,
+            velocity_m_s: 0.1,
+            pitch_rate_rad_s: 0.1,
+            ..State::default()
+        };
+        let end = 200_000_000;
+        let oracle = reference(initial, fixture, end, 5_000);
+        let finer = reference(initial, fixture, end, 2_500);
+        assert!(difference(oracle, finer) <= 1e-8);
+        let run = |step| {
+            let result = advance(mechanical(&model), initial, 0, end, limits(step)).unwrap();
+            assert!(result.termination.is_none());
+            difference(as_vector(result.state), finer)
+        };
+        let coarse = [run(2_000_000), run(1_000_000), run(500_000)];
+        for pair in coarse.windows(2) {
+            assert!(pair[0] / pair[1] >= 2.0_f64.powf(3.5), "{coarse:?}");
+        }
+        for step in [100_000, 50_000, 25_000, 12_500] {
+            assert!(run(step) <= 1e-6);
+        }
+        println!("N1 F{fixture}: coarse errors {coarse:?}");
+    }
+}
+
+#[test]
+fn n1_f6_stepper_stages_recompute_torque() {
+    let model = Mechanics::new(f1()).unwrap();
+    let motor = motor();
+    let initial = State {
+        pitch_rad: 0.01,
+        ..State::default()
+    };
+    let plant = Plant::Steppers {
+        model: &model,
+        motors: [&motor; 2],
+        commands: [
+            Command {
+                enabled: true,
+                position_rad: -0.01,
+                rate_rad_s: 0.0,
+            };
+            2
+        ],
+        loads: ExternalLoads::default(),
+        yaw: YawConstraint::None,
+    };
+    let end = 100_000_000;
+    let oracle = reference(initial, 6, end, 5_000);
+    let finer = reference(initial, 6, end, 2_500);
+    assert!(difference(oracle, finer) <= 1e-8);
+    for step in [100_000, 50_000, 25_000, 12_500] {
+        let run = advance(plant, initial, 0, end, limits(step)).unwrap();
+        assert!(run.termination.is_none());
+        let discrepancy = difference(as_vector(run.state), finer);
+        assert!(discrepancy <= 1e-6, "step={step}, error={discrepancy:e}");
+        println!("N1 F6 h={step} ns: error {discrepancy:e}");
+    }
+}
+
+#[test]
+fn rejects_bad_time_and_budget() {
+    let model = Mechanics::new(f1()).unwrap();
+    let p = mechanical(&model);
+    assert!(matches!(
+        advance(p, State::default(), 2, 1, Limits::default()),
+        Err(Error::TimeRegression)
+    ));
+    assert!(matches!(
+        advance(p, State::default(), 0, 10, limits(0)),
+        Err(Error::InvalidLimits)
+    ));
+    assert!(matches!(
+        advance(
+            p,
+            State::default(),
+            0,
+            1_000_000,
+            Limits {
+                max_step_ns: 100_000,
+                max_trials: 1,
+            },
+        ),
+        Err(Error::TrialBudget)
+    ));
+}
+
+#[test]
+fn a1_rational_pulse_timing_and_reversal() {
+    for rate in [416, 3200, 15_000, -15_000] {
+        let mut scheduler = PulseClock::new(0, 15_000).unwrap();
+        assert!(!scheduler.authorize(rate));
+        for n in 1..=100_000_i64 {
+            let deadline = scheduler.next_edge_ns().unwrap().unwrap();
+            let divisor = u64::from(rate.unsigned_abs());
+            let expected = (n as u64 * 1_000_000_000).div_ceil(divisor);
+            assert_eq!(deadline, expected);
+            let edge = scheduler.advance_to(deadline).unwrap().unwrap();
+            assert_eq!(edge.count, n * i64::from(rate.signum()));
+        }
+    }
+    let mut scheduler = PulseClock::new(0, 15_000).unwrap();
+    scheduler.authorize(100);
+    assert!(scheduler.advance_to(5_000_000).unwrap().is_none());
+    scheduler.authorize(0);
+    assert!(scheduler.advance_to(10_000_000).unwrap().is_none());
+    scheduler.authorize(-100);
+    assert_eq!(scheduler.next_edge_ns().unwrap(), Some(25_000_000));
+    let before = scheduler;
+    assert!(scheduler.advance_to(26_000_000).is_err());
+    assert_eq!(scheduler, before);
+    assert_eq!(scheduler.advance_to(25_000_000).unwrap().unwrap().count, -1);
+    scheduler.disable();
+    assert_eq!(scheduler.next_edge_ns().unwrap(), None);
+    assert!(scheduler.authorize(20_000));
+    assert_eq!(scheduler.rate(), 15_000);
+}
+
+#[test]
+fn t1_non_accumulating_periodic_clock() {
+    for hz in [208_u32, 416, 833] {
+        let mut last = 0;
+        for n in 1..=10_000 {
+            let tick = periodic_deadline_ns(0, n, hz).unwrap();
+            assert_eq!(tick, n * 1_000_000_000 / u64::from(hz));
+            let period_us = tick / 1000 - last / 1000;
+            assert!(period_us == 1_000_000 / u64::from(hz)
+                || period_us == (1_000_000_u64).div_ceil(u64::from(hz)));
+            last = tick;
+        }
+    }
+    assert!(periodic_deadline_ns(u64::MAX, 1, 416).is_err());
+    assert!(periodic_deadline_ns(0, 1, 0).is_err());
+}
+
+#[test]
+fn a2_persistence_signed_crossings_and_explicit_reset() {
+    let phase = |delta: f64, well: f64| PhaseStatus {
+        error_electrical_rad: delta,
+        warning: delta.abs() > std::f64::consts::FRAC_PI_2,
+        well,
+    };
+    let mut tracker = Synchronism::synchronized(0);
+    tracker.observe(100, phase(2.0, 0.0)).unwrap();
+    assert_eq!(tracker.warning_deadline_ns().unwrap(), Some(10_000_100));
+    tracker.observe(10_000_099, phase(1.0, 0.0)).unwrap();
+    assert!(!tracker.latched_loss());
+    tracker.observe(20_000_000, phase(2.0, 0.0)).unwrap();
+    tracker.observe(30_000_000, phase(1.0, 0.0)).unwrap();
+    assert!(tracker.persistent_loss());
+    tracker.observe(30_000_001, phase(3.2, 1.0)).unwrap();
+    tracker.observe(30_000_002, phase(3.1, 0.0)).unwrap();
+    tracker.observe(30_000_003, phase(-3.2, -1.0)).unwrap();
+    assert_eq!(tracker.crossings(), [1, 2]);
+    assert!(tracker.slipped());
+    let before = tracker;
+    assert!(tracker.observe(30_000_002, phase(0.0, 0.0)).is_err());
+    assert_eq!(tracker, before);
+    assert!(!Synchronism::synchronized(40_000_000).latched_loss());
+}
+
+#[test]
+fn m6_exact_well_limit_rejected() {
+    let mut params = motor().parameters().clone();
+    params.full_steps = 4;
+    let motor = Motor::new(params).unwrap();
+    let limit = (1_u64 << 53) as f64 * std::f64::consts::TAU;
+    for sign in [-1.0, 1.0] {
+        let command = Command {
+            enabled: true,
+            position_rad: sign * limit,
+            rate_rad_s: 0.0,
+        };
+        assert_eq!(motor.evaluate(command, 0.0, 0.0), Err(MotorError::NonfiniteCalculation));
+    }
+}
+
+#[test]
+fn drive_executes_step_edges_only_after_previous_interval() {
+    let model = Mechanics::new(f1()).unwrap();
+    let motor = motor();
+    let mut drive =
+        balance_sim::drive::Drive::synchronized(&model, &motor, State::default(), 0, 15_000)
+            .unwrap();
+    assert!(!drive.authorize(true, 1000).unwrap());
+    let first = drive
+        .advance_to(&model, &motor, 999_999, ExternalLoads::default(), limits(100_000))
+        .unwrap();
+    assert_eq!(first.step_edges, 0);
+    assert_eq!(drive.count(), 0);
+    let at = drive
+        .advance_to(&model, &motor, 1_000_000, ExternalLoads::default(), limits(100_000))
+        .unwrap();
+    assert_eq!(at.step_edges, 1);
+    assert_eq!(drive.count(), 1);
+    let mut paused = drive;
+    paused.authorize(false, 0).unwrap();
+    let stop = paused
+        .advance_to(&model, &motor, 2_000_000, ExternalLoads::default(), limits(100_000))
+        .unwrap();
+    assert_eq!(stop.step_edges, 0);
+    assert_eq!(paused.count(), 1);
+    assert_eq!(stop.sample.motors.unwrap()[0].electromagnetic_nm, 0.0);
+}

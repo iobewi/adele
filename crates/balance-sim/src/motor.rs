@@ -433,3 +433,60 @@ pub fn evaluate_pair(
         power_w,
     })
 }
+
+/// Diagnostic region for continuous-event bracketing (not a torque law).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EventRegion {
+    phase_warning: bool,
+    well: f64,
+    rotor_segment: usize,
+    command_segment: usize,
+    rotor_in_domain: bool,
+    command_in_domain: bool,
+    relative_speed_sign: i8,
+    limiting_curve: i8,
+    saturation: i8,
+}
+
+impl Motor {
+    pub(crate) fn event_region(
+        &self,
+        command: Command,
+        rotor_rate: f64,
+        sample: Sample,
+    ) -> EventRegion {
+        let segment = |curve: &TorqueCurve, speed: f64| {
+            curve
+                .knots
+                .partition_point(|knot| knot.speed_rad_s.value <= speed.abs())
+        };
+        let sign = |value: f64| {
+            if value > 0.0 {
+                1
+            } else if value < 0.0 {
+                -1
+            } else {
+                0
+            }
+        };
+        let (rotor_limit, _) = self.parameters.rotor_curve.limit(rotor_rate);
+        let (command_limit, _) = self.parameters.command_curve.limit(command.rate_rad_s);
+        EventRegion {
+            phase_warning: sample.phase.warning,
+            well: sample.phase.well,
+            rotor_segment: segment(&self.parameters.rotor_curve, rotor_rate),
+            command_segment: segment(&self.parameters.command_curve, command.rate_rad_s),
+            rotor_in_domain: sample.rotor_in_domain,
+            command_in_domain: sample.command_in_domain,
+            relative_speed_sign: sign(rotor_rate),
+            limiting_curve: sign(rotor_limit - command_limit),
+            saturation: if sample.available_nm > 0.0
+                && sample.electromagnetic_nm.abs() == sample.available_nm
+            {
+                sign(sample.electromagnetic_nm)
+            } else {
+                0
+            },
+        }
+    }
+}

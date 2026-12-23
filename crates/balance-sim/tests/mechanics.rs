@@ -504,3 +504,6 @@ fn error_implements_standard_error() {
 
 #[path = "mechanics/motor.rs"]
 mod motor_cases;
+
+#[path = "mechanics/time.rs"]
+mod time_cases;

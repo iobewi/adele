@@ -57,8 +57,9 @@ in SIM-04. M2 checks 10,000 seeded states on each of F1/F2 against independent
 body/wheel Newton–Euler balances and direct physical kinetic energy, plus
 invalid inputs. Additional pointwise tests exercise reaction sign, unstable
 upright response and contact classification; they do not close M3–M5 or
-qualify event localization. No numerical integrator, sensor noise, controller adapter, gain search
-or physical qualification is implemented here.
+qualify event localization. The initial SIM-04 temporal components are described in
+[SIM-04 progress](../../docs/simulation-sim04.md). No sensor noise,
+controller adapter, gain search or physical qualification is implemented here.
 
 Host CI includes this crate. Target builds explicitly select the existing
 three embedded crates, including the former RISC-V checks/builds and Xtensa
@@ -135,3 +136,14 @@ A future integrator must propagate evaluation errors and terminate,
 not silently loosen the threshold or accept an invalid RK stage.
 These observations are empirical, not a new domain restriction.
 Construction admissibility is distinct from successful evaluation.
+
+## SIM-04 initial temporal API
+
+`integrator::advance` evaluates the qualified plant at all RK4 stages,
+advances one constant-input segment and returns the last supported sample,
+work integral and contact/event bracket. `clock` provides exact rational
+period deadlines, a signed integer phase accumulator and a loss latch.
+`drive::Drive` composes these for common-mode authorized constant rates.
+The command must already be authorized and slew-limited by the caller.
+This is SIM-04 work in progress; see the linked status for unqualified
+dynamic, constraint, scheduler and event-localization cases.

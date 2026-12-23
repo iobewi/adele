@@ -1,0 +1,317 @@
+//! Fixed maximum step RK4 and contact/event bracketing for SIM-04.
+//!
+//! All externally scheduled discontinuities must delimit separate calls.
+//! The caller supplies immutable loads/commands for each such interval.
+use crate::mechanics::{self, Contact, ContactStatus, Evaluation, Loads, Mechanics, State};
+use crate::motor::{self, Command, ExternalLoads, Motor, YawConstraint};
+
+const SECOND_NS: f64 = 1_000_000_000.0;
+
+/// Integration limits. One nanosecond is the event bracket resolution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub max_step_ns: u32,
+    pub max_trials: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_step_ns: 100_000,
+            max_trials: 10_000_000,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Error {
+    InvalidLimits,
+    TimeRegression,
+    TrialBudget,
+    NonfiniteCalculation,
+    UnresolvedEvent,
+    Mechanics(mechanics::Error),
+    Motor(motor::Error),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "integration error: {self:?}")
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<mechanics::Error> for Error {
+    fn from(error: mechanics::Error) -> Self {
+        Self::Mechanics(error)
+    }
+}
+
+impl From<motor::Error> for Error {
+    fn from(error: motor::Error) -> Self {
+        Self::Motor(error)
+    }
+}
+
+/// A constant-input segment of the planar plant. Commands are the authorized
+/// instantaneous field phase and envelope rate, not future requests.
+#[derive(Clone, Copy)]
+pub enum Plant<'a> {
+    Mechanics {
+        model: &'a Mechanics,
+        loads: Loads,
+    },
+    Steppers {
+        model: &'a Mechanics,
+        motors: [&'a Motor; 2],
+        commands: [Command; 2],
+        loads: ExternalLoads,
+        yaw: YawConstraint,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Point {
+    pub mechanics: Evaluation,
+    pub energy_j: f64,
+    pub power_w: f64,
+    pub motors: Option<[motor::Sample; 2]>,
+    region: Option<[motor::EventRegion; 2]>,
+}
+
+impl Plant<'_> {
+    /// Algebraic evaluation at one state, including unsupported contact.
+    pub fn evaluate(self, state: State) -> Result<Point, Error> {
+        match self {
+            Self::Mechanics { model, loads } => {
+                let sample = model.evaluate(state, loads)?;
+                Ok(Point {
+                    energy_j: sample.energy_j,
+                    power_w: sample.power_w,
+                    mechanics: sample,
+                    motors: None,
+                    region: None,
+                })
+            }
+            Self::Steppers {
+                model,
+                motors,
+                commands,
+                loads,
+                yaw,
+            } => {
+                let sample = motor::evaluate_pair(model, motors, state, commands, loads, yaw)?;
+                let rate = sample.mechanics.rotor_rate_rad_s;
+                Ok(Point {
+                    mechanics: sample.mechanics,
+                    energy_j: sample.energy_j,
+                    power_w: sample.power_w,
+                    motors: Some(sample.wheels),
+                    region: Some([
+                        motors[0].event_region(commands[0], rate, sample.wheels[0]),
+                        motors[1].event_region(commands[1], rate, sample.wheels[1]),
+                    ]),
+                })
+            }
+        }
+    }
+}
+
+/// Last supported sample and first unsupported bracket. The invalid side is
+/// diagnostic only; it is not a valid subsequent physical trajectory state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Termination {
+    pub first_unsupported_ns: u64,
+    pub contact: Contact,
+}
+
+/// Region changes are bracketed to one tick, not claims about physical stall.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotorEvent {
+    pub time_ns: u64,
+    pub before: [motor::PhaseStatus; 2],
+    pub after: [motor::PhaseStatus; 2],
+}
+
+#[derive(Clone, Debug)]
+pub struct Advance {
+    pub time_ns: u64,
+    pub state: State,
+    pub sample: Point,
+    pub work_j: f64,
+    pub accepted_steps: u32,
+    pub trials: u32,
+    pub termination: Option<Termination>,
+    pub motor_events: Vec<MotorEvent>,
+}
+
+type Vector = [f64; 4];
+
+fn vector(s: State) -> Vector {
+    [s.position_m, s.pitch_rad, s.velocity_m_s, s.pitch_rate_rad_s]
+}
+
+fn state(v: Vector) -> State {
+    State {
+        position_m: v[0],
+        pitch_rad: v[1],
+        velocity_m_s: v[2],
+        pitch_rate_rad_s: v[3],
+    }
+}
+
+fn derivative(s: State, p: Point) -> Vector {
+    [
+        s.velocity_m_s,
+        s.pitch_rate_rad_s,
+        p.mechanics.axle_acceleration_m_s2,
+        p.mechanics.pitch_acceleration_rad_s2,
+    ]
+}
+
+fn shifted(s: State, dv: Vector, h: f64) -> Result<State, Error> {
+    let v = vector(s);
+    let next = std::array::from_fn(|i| v[i] + h * dv[i]);
+    if !next.iter().all(|v| v.is_finite()) {
+        return Err(Error::NonfiniteCalculation);
+    }
+    Ok(state(next))
+}
+
+struct Trial {
+    state: State,
+    end: Point,
+    stages: [Point; 3],
+    work: f64,
+}
+
+fn rk4(plant: Plant<'_>, s: State, p: Point, dt: u32) -> Result<Trial, Error> {
+    let h = f64::from(dt) / SECOND_NS;
+    let k1 = derivative(s, p);
+    let s2 = shifted(s, k1, h * 0.5)?;
+    let p2 = plant.evaluate(s2)?;
+    let k2 = derivative(s2, p2);
+    let s3 = shifted(s, k2, h * 0.5)?;
+    let p3 = plant.evaluate(s3)?;
+    let k3 = derivative(s3, p3);
+    let s4 = shifted(s, k3, h)?;
+    let p4 = plant.evaluate(s4)?;
+    let k4 = derivative(s4, p4);
+    let mean = std::array::from_fn(|i| (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]) / 6.0);
+    let next = shifted(s, mean, h)?;
+    let work = h * (p.power_w + 2.0 * p2.power_w + 2.0 * p3.power_w + p4.power_w) / 6.0;
+    if !work.is_finite() {
+        return Err(Error::NonfiniteCalculation);
+    }
+    Ok(Trial {
+        state: next,
+        end: plant.evaluate(next)?,
+        stages: [p2, p3, p4],
+        work,
+    })
+}
+
+fn supported(p: Point) -> bool {
+    p.mechanics.contact.status.is_supported()
+}
+
+/// Compare stage classifications; subdivide a trial before accepting it.
+/// A return inside one tick with inconsistent stages is an unresolved event.
+fn changed(start: Point, p: Point) -> bool {
+    start.region != p.region || !supported(p)
+}
+
+/// Advance a segment until the requested timestamp or the first bracketed
+/// contact violation. No controller, sensor or command scheduler is invoked.
+///
+/// Stage-based event checks are deliberately conservative around observed
+/// transitions. They are not a mathematical guarantee against unsampled
+/// crossing-and-return for arbitrary stiff configurations.
+pub fn advance(
+    plant: Plant<'_>,
+    initial: State,
+    start_ns: u64,
+    end_ns: u64,
+    limits: Limits,
+) -> Result<Advance, Error> {
+    if limits.max_step_ns == 0 || limits.max_step_ns > 2_000_000 || limits.max_trials == 0 {
+        return Err(Error::InvalidLimits);
+    }
+    if end_ns < start_ns {
+        return Err(Error::TimeRegression);
+    }
+    let initial_sample = plant.evaluate(initial)?;
+    let mut result = Advance {
+        time_ns: start_ns,
+        state: initial,
+        sample: initial_sample,
+        work_j: 0.0,
+        accepted_steps: 0,
+        trials: 0,
+        termination: None,
+        motor_events: Vec::new(),
+    };
+    if !supported(initial_sample) {
+        result.termination = Some(Termination {
+            first_unsupported_ns: start_ns,
+            contact: initial_sample.mechanics.contact,
+        });
+        return Ok(result);
+    }
+    while result.time_ns < end_ns {
+        let remaining = end_ns - result.time_ns;
+        let mut dt = remaining.min(u64::from(limits.max_step_ns)) as u32;
+        loop {
+            if result.trials >= limits.max_trials {
+                return Err(Error::TrialBudget);
+            }
+            result.trials += 1;
+            let trial = rk4(plant, result.state, result.sample, dt)?;
+            let stage_changed = trial.stages.iter().any(|&p| changed(result.sample, p));
+            let end_changed = changed(result.sample, trial.end);
+            if (stage_changed || end_changed) && dt > 1 {
+                dt /= 2;
+                continue;
+            }
+            let next_time = result.time_ns + u64::from(dt);
+            if !supported(trial.end) {
+                result.termination = Some(Termination {
+                    first_unsupported_ns: next_time,
+                    contact: trial.end.mechanics.contact,
+                });
+                return Ok(result);
+            }
+            if trial.stages.iter().any(|&p| !supported(p)) {
+                return Err(Error::UnresolvedEvent);
+            }
+            if stage_changed && !end_changed {
+                return Err(Error::UnresolvedEvent);
+            }
+            if end_changed {
+                if let (Some(a), Some(b)) = (result.sample.motors, trial.end.motors) {
+                    result.motor_events.push(MotorEvent {
+                        time_ns: next_time,
+                        before: a.map(|m| m.phase),
+                        after: b.map(|m| m.phase),
+                    });
+                }
+            }
+            result.work_j += trial.work;
+            if !result.work_j.is_finite() {
+                return Err(Error::NonfiniteCalculation);
+            }
+            result.accepted_steps += 1;
+            result.time_ns = next_time;
+            result.state = trial.state;
+            result.sample = trial.end;
+            break;
+        }
+    }
+    Ok(result)
+}
+
+/// Contact flags at the diagnostic side of a termination bracket.
+pub fn termination_status(result: &Advance) -> Option<ContactStatus> {
+    result.termination.map(|event| event.contact.status)
+}
