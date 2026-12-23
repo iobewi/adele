@@ -44,3 +44,12 @@ limitation fractions, failure classification, mutation campaign and final
 qualification are still required. Historical observations m-2, m-3, m-4 and
 m-11 remain tracked in SIM-06; no closure is claimed here. The STEP file,
 physical operations, neural supervisor and SIM-08 are outside this increment.
+
+A held-out campaign is available via `scripts/sim07-validate.py`. It requires
+an externally frozen JSON manifest containing the exact source `commit`,
+`training_sha256`, `modal_sha256`, and `gains` mapping `F1` and `F6` to
+`[kp_num, ki_num, kd_num]` (denominator 1,000,000). It refuses a mismatched
+commit/evidence, modified tracked source, or non-positive Ki. No freeze file
+is supplied: no gain set has been selected. The runner retains CSV results
+and deterministic gzip-compressed event traces with SHA-256 per trace.
+The script does not use held-out results to select gains.
