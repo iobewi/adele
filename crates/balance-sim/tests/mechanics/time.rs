@@ -957,6 +957,48 @@ fn jam_mismatch_exact_threshold_persistence_and_reset() {
 }
 
 #[test]
+fn jam_deadline_is_recorded_during_integration_and_survives_segmentation() {
+    use balance_sim::constraint::{JamMonitor, Mode};
+    use balance_sim::integrator::advance_monitored_jam;
+    let model = Mechanics::new(f1()).unwrap();
+    let motor = motor();
+    let plant = |rate_rad_s| Plant::Constrained {
+        model: &model,
+        mode: Mode::Jam {
+            motor: &motor,
+            command: Command {
+                enabled: true,
+                position_rad: 0.0,
+                rate_rad_s,
+            },
+            loads: ExternalLoads::default(),
+        },
+    };
+    for sign in [-1.0, 1.0] {
+        let l = limits(97_000);
+        let full = advance(plant(sign * 5.0), State::default(), 0, 50_000_000, l).unwrap();
+        assert!(full.termination.is_none());
+        assert_eq!(full.jam_mismatch_ns, Some(10_000_000));
+        let mut monitor = JamMonitor::new(0);
+        let mut state = State::default();
+        for (start, end, rate, expected) in [
+            (0, 9_999_999, sign, None),
+            (9_999_999, 10_000_000, 0.0, None),
+            (10_000_000, 19_999_999, sign, None),
+            (19_999_999, 20_000_000, sign, Some(20_000_000)),
+            (20_000_000, 21_000_000, sign, None),
+        ] {
+            let result = advance_monitored_jam(plant(rate), state, start, end, l, &mut monitor)
+                .unwrap();
+            assert!(result.termination.is_none());
+            assert_eq!(result.jam_mismatch_ns, expected);
+            state = result.state;
+        }
+        assert!(monitor.mismatch());
+    }
+}
+
+#[test]
 fn scheduler_watchdog_precedes_coincident_step_on_actual_drive() {
     use balance_sim::scheduler::{Fault, Observation, Outcome, Scheduler, Timing};
     let model = Mechanics::new(f1()).unwrap();

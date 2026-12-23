@@ -2,7 +2,8 @@
 //!
 //! All externally scheduled discontinuities must delimit separate calls.
 //! The caller supplies immutable loads/commands for each such interval.
-use crate::constraint::{self, Mode, Reaction};
+use crate::clock;
+use crate::constraint::{self, JamMonitor, Mode, Reaction};
 use crate::mechanics::{self, Contact, ContactStatus, Evaluation, Loads, Mechanics, State};
 use crate::motor::{self, Command, ExternalLoads, Motor, YawConstraint};
 
@@ -34,6 +35,7 @@ pub enum Error {
     Mechanics(mechanics::Error),
     Motor(motor::Error),
     Constraint(constraint::Error),
+    Clock(clock::Error),
     /// A feasible initial segment encountered an infeasible ideal stage.
     /// No state is committed by this error; the bracket is diagnostic.
     ConstraintEvent {
@@ -184,6 +186,8 @@ pub struct Advance {
     pub trials: u32,
     pub termination: Option<Termination>,
     pub motor_events: Vec<MotorEvent>,
+    /// Newly latched fixture-only jam/command mismatch, at its exact deadline.
+    pub jam_mismatch_ns: Option<u64>,
 }
 
 type Vector = [f64; 4];
@@ -320,6 +324,22 @@ pub fn advance(
     end_ns: u64,
     limits: Limits,
 ) -> Result<Advance, Error> {
+    if matches!(
+        plant,
+        Plant::Constrained {
+            mode: Mode::Jam { .. },
+            ..
+        }
+    ) {
+        return advance_monitored_jam(
+            plant,
+            initial,
+            start_ns,
+            end_ns,
+            limits,
+            &mut JamMonitor::new(start_ns),
+        );
+    }
     let plant_at = |elapsed| match plant {
         Plant::Constrained { model, mode } => Plant::Constrained {
             model,
@@ -327,7 +347,41 @@ pub fn advance(
         },
         _ => plant,
     };
-    advance_with(plant_at, initial, start_ns, end_ns, limits)
+    advance_with(plant_at, initial, start_ns, end_ns, limits, None)
+}
+
+/// Advance an imposed jam fixture with a persistent monitor across contiguous
+/// command segments. An error leaves the caller's monitor unchanged. Callers
+/// must not reuse a monitor across an unobserved gap; reset it explicitly.
+pub fn advance_monitored_jam(
+    plant: Plant<'_>,
+    initial: State,
+    start_ns: u64,
+    end_ns: u64,
+    limits: Limits,
+    monitor: &mut JamMonitor,
+) -> Result<Advance, Error> {
+    let Plant::Constrained {
+        mode: Mode::Jam { command, .. },
+        ..
+    } = plant
+    else {
+        return Err(constraint::Error::InvalidDemand.into());
+    };
+    if monitor.time_ns() != start_ns {
+        return Err(Error::TimeRegression);
+    }
+    let mut next = *monitor;
+    let result = advance_with(
+        |_| plant,
+        initial,
+        start_ns,
+        end_ns,
+        limits,
+        Some((&mut next, command.rate_rad_s)),
+    )?;
+    *monitor = next;
+    Ok(result)
 }
 
 /// Interpolate the authorized rate, but never the executed STEP position.
@@ -374,7 +428,7 @@ pub(crate) fn advance_rate_ramp(
             plant
         }
     };
-    advance_with(plant_at, initial, start_ns, end_ns, limits)
+    advance_with(plant_at, initial, start_ns, end_ns, limits, None)
 }
 
 fn advance_with<'a>(
@@ -383,6 +437,7 @@ fn advance_with<'a>(
     start_ns: u64,
     end_ns: u64,
     limits: Limits,
+    mut jam: Option<(&mut JamMonitor, f64)>,
 ) -> Result<Advance, Error> {
     if limits.max_step_ns == 0 || limits.max_step_ns > 2_000_000 || limits.max_trials == 0 {
         return Err(Error::InvalidLimits);
@@ -400,6 +455,7 @@ fn advance_with<'a>(
         trials: 0,
         termination: None,
         motor_events: Vec::new(),
+        jam_mismatch_ns: None,
     };
     if !supported(initial_sample) {
         result.termination = Some(Termination {
@@ -408,8 +464,18 @@ fn advance_with<'a>(
         });
         return Ok(result);
     }
+    if let Some((monitor, rate)) = &mut jam {
+        monitor
+            .observe(start_ns, *rate, 0.0)
+            .map_err(Error::Clock)?;
+    }
     while result.time_ns < end_ns {
-        let remaining = end_ns - result.time_ns;
+        let mut remaining = end_ns - result.time_ns;
+        if let Some((monitor, _)) = &jam {
+            if let Some(deadline) = monitor.deadline_ns().map_err(Error::Clock)? {
+                remaining = remaining.min(deadline - result.time_ns);
+            }
+        }
         let mut dt = remaining.min(u64::from(limits.max_step_ns)) as u32;
         loop {
             if result.trials >= limits.max_trials {
@@ -476,6 +542,15 @@ fn advance_with<'a>(
             result.time_ns = next_time;
             result.state = trial.state;
             result.sample = trial.end;
+            if let Some((monitor, rate)) = &mut jam {
+                let was_latched = monitor.mismatch();
+                monitor
+                    .observe(next_time, *rate, 0.0)
+                    .map_err(Error::Clock)?;
+                if !was_latched && monitor.mismatch() {
+                    result.jam_mismatch_ns = Some(next_time);
+                }
+            }
             break;
         }
     }

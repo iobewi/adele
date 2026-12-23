@@ -302,6 +302,10 @@ impl JamMonitor {
         self.latched
     }
 
+    pub const fn time_ns(&self) -> u64 {
+        self.time_ns
+    }
+
     pub fn deadline_ns(&self) -> Result<Option<u64>, clock::Error> {
         if self.latched {
             return Ok(None);

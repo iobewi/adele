@@ -82,9 +82,12 @@ identification or hardware operation is included.
   work on the constrained relative coordinate. The axle can still move.
   JamMonitor implements signed-command magnitude >=1 rad/s, actual
   speed magnitude <0.01 rad/s and uninterrupted >=10 ms persistence,
-  latched as a fixture diagnostic. The caller must split at threshold
-  changes and schedule its deadline; automatic transport/scheduler
-  integration remains open.
+  latched as a fixture diagnostic. The integrator schedules this deadline
+  in an imposed jam segment and records it in `Advance::jam_mismatch_ns`.
+  Use `advance_monitored_jam` with a caller-owned `JamMonitor` across
+  contiguous command segments to retain uninterrupted persistence and the
+  latch. Reset the monitor explicitly for a new fixture; this is not motor
+  hardware telemetry or a scheduler fault.
 - Ideal: common-mode prescribed relative rate and constant acceleration
   segment, rate evaluated at each RK stage. Require an enabled driver,
   configured slew limit, normalized rate <=15000 STEP/s, state-speed
