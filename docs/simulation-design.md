@@ -1,6 +1,6 @@
 # SIM-01 — Balance simulation design and acceptance contracts
 
-Status: PROPOSED — independent design review and maintainer approval required.
+Status: PROPOSED R1 — revised after independent SIM-01 FAIL at aafc221; differential review and maintainer approval required.
 Scope: design only. No simulator implementation, firmware change, hardware
 access, or physical stability claim. Base: qualified main
 f761102fe0a83441f28b4095d7e3a2819ab7762a. See the original plan restored from
@@ -27,7 +27,7 @@ turning, lateral stability, wheel lift, uneven ground, slip recovery or
 collision. Baseline treats two identical wheels on a common axis, straight
 motion, flat rigid ground and no longitudinal slip until the contact
 constraint fails. Level 2 includes relative rotor friction, rolling
-resistance, stepper torque and phase lag. Level 3 varies geometry, sensor
+resistance, stepper torque, electromagnetic damping and phase lag. Level 3 varies geometry, sensor
 errors, perturbations and actuator parameters, but does not silently add yaw:
 asymmetric wheel commands, friction or torque that violate straight motion
 are outside this model; common-mode perturbations and longitudinal
@@ -45,8 +45,9 @@ References for comparison, not copied equations:
   https://www.analog.com/media/en/technical-documentation/data-sheets/TMC2209_datasheet_rev1.09.pdf
   (STEP/DIR, interpolation, chopper and standstill behavior).
 - STMicroelectronics, LSM6DS33 data sheet DocID027423 Rev 4,
-  https://www.mouser.com/datasheet/2/389/lsm6ds33-954967.pdf
-  and application note AN4682 (ODR and filtering).
+  https://www.pololu.com/file/0J1087/LSM6DS33.pdf
+  and AN4682 https://www.pololu.com/file/0J1088/LSM6DS33-AN4682.pdf
+  (ODR and filtering).
 - Existing contracts: docs/attitude-design.md, docs/pid-design.md,
   crates/balance-control/README.md. They take precedence for actual APIs.
 
@@ -193,31 +194,57 @@ feasible; report incompatible constraint rather than inject unbounded
 torque. First full dynamic reference uses torque, not velocity substitution.
 
 For two-phase motor with Nf divisible by 4, electrical cycles per mechanical
-turn n=Nf/4. Use unwrapped phi_cmd and phi with
-delta_e = n (phi_cmd-phi), tau_i = T_available(abs(phi_dot), mode, I, V)
-sin(delta_e). This is a reduced phase torque law, restoring for small lag,
-not a detailed current/chopper model. Electrical phase origin initialized
+turn n=Nf/4. Use unwrapped phi_cmd and phi with delta_e=n(phi_cmd-phi).
+For each enabled wheel define T=min(T_rotor(abs(phi_dot)),
+T_command(abs(phi_cmd_dot))) from separately supplied nonnegative curves
+indexed by mode, current and voltage. Commanded electrical frequency is
+n*abs(phi_cmd_dot)/(2*pi); the command curve must account for it, even
+with a stalled rotor. The reduced electromagnetic torque is
+clamp(T*sin(delta_e) - c_em_i*phi_dot, -T, +T), where c_em_i>=0 in N m s/rad
+is explicitly synthetic or measured. Sum the two torques into tau in
+section 3; do not also count c_em in passive c_rel. At zero speed the
+holding torque is unchanged; with enable off the electromagnetic term
+vanishes. This is a reduced phase torque law, restoring for small lag,
+not a detailed current/chopper model. Only unsaturated local linearization
+has the stated linear damping coefficient; do not infer global damping. Electrical phase origin initialized
 at mechanical position only on explicit synchronized initialization; do not
 reset phase every sample or pretend lost steps are recovered. Bound torque
-by a supplied nonnegative piecewise-linear curve and current/voltage/mode
-configuration; endpoint extrapolation forbidden (outside curve -> explicit
+by the two supplied nonnegative piecewise-linear envelopes and configuration;
+endpoint extrapolation forbidden (outside either curve -> explicit
 out-of-domain or zero torque, selected and recorded). Synthetic envelopes
 not claimed as NEMA17 characteristics. No universal linear scaling of
 torque with supply or current; curve indexed by configuration. Distinguish
 mechanical actual speed, electrical command speed and available torque.
 Model transient electrical current only if later data require it.
 
-Relative phase beyond +/-pi/2 signals reduced-model loss-of-lock warning,
-not proof of physical stall. Track unwrapped electrical cycle slip,
-command-vs-actual displacement, persistent loss and optional explicit
-re-synchronization rule; do not snap real rotor state to command. Report
-jam as separate constraint fixture with derived reaction, not arbitrary
-zero velocity. Relative rotor immobilization means phi_dot=0, not v=0;
+Relative phase abs(delta_e)>pi/2 signals a reduced-model warning, cleared
+only at abs(delta_e)<=pi/2; continuous warning >=10 ms is a persistent-loss
+classification. A cycle slip is a crossing of +/-pi from the initial
+synchronized electrical well (track floor((delta_e+pi)/(2*pi)) and signed
+crossings, including reverse crossings); boundary convention is half-open
+[-pi,pi). Latch any slip or persistent loss until explicit disarm/reset
+with independently established synchronized reinitialization. No automatic
+resynchronization in SIM-00, no reset to commanded mechanical state.
+These are synthetic detection contracts, not actual TMC2209 stall telemetry.
+Jam is a separate imposed constraint phi_dot=0 with computed reaction,
+not an inferred fault or arbitrary zero velocity. At a commanded rate
+>=1 rad/s and constrained abs(phi_dot)<0.01 rad/s for >=10 ms, record
+jam/command mismatch in that fixture (no hardware diagnostic claim). Relative rotor immobilization means phi_dot=0, not v=0;
 mechanically anchored wheels mean psi_dot=0 and x fixed. Zero STEP while
 energized holds commanded phase; moving rotor can see restoring torque.
 Disabled: electromagnetic torque zero; residual passive drag separately
 configured. Freewheel: zero electromagnetic torque and explicitly selected
-passive drag. TMC2209 modes/hold current are scenario inputs with documented
+passive drag. Real hybrid motors may retain periodic detent torque and
+Coulomb friction; F1 and F4 explicitly exclude them for analytic oracles,
+not a claim about disabled motors. Level-2 sensitivity fixture adds per-wheel
+passive torque -Td*sin(n*phi+phase0)-Tc*tanh(phi_dot/v_eps_rot), with
+Td=0.03 N m, Tc=0.005 N m, phase0=0, v_eps_rot=0.01 rad/s, synthetic only.
+This term acts on the wheel/body pair even with driver off, with stored
+potential Td/n*(1-cos(n*phi+phase0)) and nonpositive friction power;
+include it in energy checks only when enabled in the fixture. Compare
+pre-impact falls with and without these effects; SIM-09 must not fit an
+ideal gravity-only ratio to real data without bounding detent/friction bias.
+TMC2209 modes/hold current are scenario inputs with documented
 data or assumptions. Unequal torque between wheels is out-of-domain for
 strictly straight plant unless an explicit external yaw constraint is
 declared; default common-mode identical wheels. Actuator adapter must
@@ -239,7 +266,11 @@ production dependency initially. Start max step h=100 us, compare 100,50,25,
 12.5 us away from nonsmooth events. Choose smaller h when stiffness or
 acceptance requires it; never equate h to IMU/control period. Event
 boundaries split integration, no stepping across a discontinuity with
-one set of forces. Locate contact/guard crossings with bracketed refinement;
+one set of forces. Locate zero crossings and piecewise-linear envelope
+knots in both actual and commanded relative speeds, phase-warning/slip
+thresholds and saturation transitions; restart integration at each event.
+Convergence order is tested on smooth segments only; whole-trajectory
+accuracy and event time remain required at nonsmooth crossings. Locate contact/guard crossings with bracketed refinement;
 check intermediate stages or bounded substeps for crossing-and-return,
 declare unresolved event if not proven within tolerance. Reject nonfinite,
 unbounded integration counts and invalid event/time arithmetic.
@@ -270,7 +301,17 @@ elapsed stage times, not constant entry time. Simulation watchdog independent
 from sample arrivals, expires queued demand as appropriate. Actual host
 execution duration is performance metric, not simulated time.
 No future facts available to controller; scheduler owns plant and event
-queues. Latency and jitter seeded; no negative delay. Drop/missing samples
+queues. Serialize all API calls on EstimatedBalanceController: a synchronous
+update may advance its private clock to completion, so never call watchdog
+with an earlier timestamp mid-update (ClockRegression). Model independent
+motor inhibition outside that object as a causal scheduler event, using
+last accepted authorized anchor, episode origin and existing strictness.
+If expiry occurs during update, inhibit at expiry, suppress any pending
+command, then invoke wrapper watchdog at completion or later on the same
+monotonic clock and latch abort/inhibit even if the internal cycle advanced
+its anchor. Never resurrect demand without explicit reset/initialization.
+Test expiry mid-cycle, equality, next tick and unchanged no-expiry path.
+No claim of asynchronous preemption by the production API. Latency and jitter seeded; no negative delay. Drop/missing samples
 explicit with no interpolation using future data. Disarmed observations,
 stationary initialization with synthetic immobilization evidence,
 reference-ready 200 ms, first-cycle zero, fault latch, explicit reset,
@@ -310,6 +351,12 @@ rather than wrap. Tests separate analog error, raw quantization and
 integer conversion. Nominal ODR 416Hz consistent with LSM6DS33 high
 performance; bandwidth/scale/filter setting from actual documented
 configuration or labeled synthetic, no fabricated real noise parameters.
+AN4682 documents high-performance filter options at 416 Hz (gyro 135.9 Hz,
+accelerometer analog 200 Hz, LPF1 742 Hz under corresponding settings);
+configuration-dependent figures, not a transfer function. Synthetic first-order
+stand-ins use fc=135.9 Hz gyro and 200 Hz accel separately, tau=1/(2*pi*fc),
+with continuous causal filter state integrated before acquisition. Compare
+unfiltered and filtered traces, no asserted equivalence to real hardware.
 
 ## 7. Software boundaries and reproducibility
 
@@ -344,7 +391,12 @@ rationals and available PID terms, demand and executed pulses, actual rotor
 positions, torque, saturation, supervision events, contact and loss.
 If production diagnostic API cannot expose a term, log unavailable and
 review interface separately; never fabricate it or modify qualified code
-silently. Host crate excluded from no_std target builds.
+silently. Host crate is a workspace member. Update CI at the stage adding the crate:
+workspace host tests/clippy/doc include balance-sim; RISC-V and Xtensa jobs
+explicitly select -p pid-core -p attitude-estimator -p balance-control
+(including applicable existing features, debug/release and build-std flags),
+never --workspace for embedded targets. Preserve existing embedded gates,
+not the literal old CLI selector. Verify CI diffs and all target jobs.
 
 ## 8. Identification: what is observable?
 
@@ -367,9 +419,21 @@ g and mu fixed. A,B,C and RHS scale by k; accelerations and all ideal IMU
 observations unchanged, as do phase dynamics and contact ratio H/N.
 Absolute mass/inertia/torque scale cannot be recovered from such data.
 Known calibrated external force or torque or independent mass could break
-this ambiguity; mere commanded step sequence does not. Additional
-identifiable combinations under specific experiments must be checked, not
-assumed. Examples use two scaled synthetic plants and near-confounded
+this ambiguity; mere commanded step sequence does not. Even with calibrated
+absolute torque, at fixed r and known geometry of the sensor, mechanics
+before contact depend on only A, ml, ma, C (and modeled loss parameters).
+For a=0, CE1 m=2,mw=0.7,Jw=0.0005,I=0.03,l=0.15 and CE2
+m=1.5,mw=1,Jw=0.001,I=0.015,l=0.20 have the same A=2.9, ml=0.3,
+C=0.075 as F1. Their inertial trajectories coincide under identical known
+excitation until a contact event, but contact forces need not coincide.
+Thus individual m,mw,Jw,I,l are not identifiable even with known torque
+in the interior no-slip model. With unknown torque scale, candidate ratios
+C/(ml), A/(ml), a/l (if mount known) can be explored under sufficient
+excitation; no blanket claim of identifiability. At fixed axle h=C/(ml)
+IMU longitudinal acceleration cancels the leading gravity term for small
+angles; F1 h=0.25 m. Independent weighing, geometry/CG measurement,
+calibrated torque or wheel observation can constrain different ambiguities;
+justify each and do not assume STEP provides actual wheel speed. Examples use two scaled synthetic plants and near-confounded
 parameters. For fixed-axle tests externally fixed x; for wheels electrically
 held, relative phi target fixed with finite torque; driver disabled zero
 electromagnetic torque; these are distinct boundary conditions.
@@ -389,7 +453,131 @@ Compare predictive angle/rate/accel on unseen observations and PID
 candidate performance with nominal and identified models, no hidden truth
 as future adaptive gains input.
 
-## 9. Prospective quantitative acceptance and reference fixtures
+## 9. Closed-loop control contract (R1)
+
+### Local stability versus finite-duration balance
+
+At upright a=0, for an ideal feasible relative-speed constraint, substitute
+x=r(phi+theta) into the linearized mechanical equations and eliminate tau:
+D theta_ddot + E phi_ddot = G theta, where
+D=A*r²+2*B*r+C, E=r*(A*r+B), G=m*g*l, B=ml at upright.
+For positive forward demand phi_dot=Kp*theta+Kd*theta_dot+Ki*integral(theta),
+the characteristic equation in pitch is
+(D+E*Kd)s²+E*Kp*s+(E*Ki-G)=0.
+Here gains are in relative rad/s per rad, rad/s per rad/s and rad/s per
+rad*s, respectively, not the production integer units. Convert using
+(Nf*u/(2*pi))/(180000/pi) steps/s per mdeg with the corresponding
+time units, then evaluate the exact representable rational gains.
+
+F1: D=0.11225 kg m², E=0.02225 kg m², G=2.941995 N m.
+With Ki=0, Kp,Kd>=0, one real pole is positive: PD cannot provide
+asymptotic pitch stability for this ideal speed-input model regardless
+of positive gains. PD remains a negative control and transient comparator,
+not a baseline candidate. Reversed motor polarity is an error, not
+a way to tune the derivative algebraic loop. With Kp>0, Ki>G/E
+(approximately 132.22 s^-2), ideal continuous pitch poles are stable;
+this is necessary for that model, not sufficiency for discrete control,
+saturation, step quantization, delay or the actual phase-torque model.
+For the undamped continuous phase-spring model, the dynamic linearization
+has zero trace (sum of poles zero); no strictly stable non-neutral modes
+with only neutral remaining modes. This statement excludes estimator,
+sample/hold and delay dynamics; finite sweeps do not prove all digital
+gains impossible. F6 adds explicit effective electromagnetic damping,
+with parameter sensitivity and no claim that real motors have that value.
+
+For each selected PID and each actuator mode construct a smooth local
+sampled-data linear surrogate of the actual causal chain (plant, active
+actuator state, unsaturated PID with actual sample period, applicable
+estimator/filter near upright, command hold and actual nominal latency).
+Document the linearization, state reduction, delay realization and
+approximations; cross-check independent finite-difference Jacobian on the
+smooth surrogate, relative error <=1e-5 on nonzero scaled entries and
+absolute <=1e-8 on normalized zero entries. Integer rounding, quantization
+and slew switching are tested separately by the real production loop.
+Require all non-neutral poles strictly inside the unit circle with
+abs(z)<=exp(-0.2*T) (decay rate at least 0.2/s); report eigenvalues,
+conditioning and sensitivity to perturbations. Neutral translation and
+constant velocity modes (integrator/translation Jordan chain possible)
+are declared explicitly, not deleted without derivation. They do not
+establish full-state asymptotic stability. Reject any additional unstable
+or unexplained neutral mode. PD negative control must fail the ideal
+pitch pole criterion even if it passes short time trajectory targets.
+Finite duration checks complement, never replace, modal acceptance.
+
+### Longitudinal motion and future interfaces
+
+Baseline is one-axis pitch stabilization, not station keeping. With only
+an IMU and open-loop STEP, actual velocity is not independently measured;
+neither an outer velocity loop using truth nor a silently trusted STEP
+speed estimator is permitted. Log peak displacement, terminal velocity
+and drift. Nominal C2 includes independent motion bounds; report separate
+angular-stability and motion-envelope verdicts, both required for complete
+C2. Offset/bias stress scenarios are not promised robust; identify whether
+failure is angle, drift, gyro-only, motor or contact related.
+
+Proposal for maintainer approval: retain qualified zero-pitch fixed-gain
+API for SIM-00 nominal characterization; before claiming balance with
+a displaced centre of gravity require a separately designed and
+differentially qualified bounded pitch-reference/equilibrium trim through
+balance-control. Trim requires causal calibrated evidence or an explicit
+configuration, not truth; raw physical pitch/upright/lateral/age gates
+remain unchanged, PID error becomes measured pitch minus reference only
+after those gates, external derivative unchanged for constant trim.
+Define reset/rearm behavior, range, slew and overflow before implementation;
+do not infer a trim from a hidden physical parameter. A true velocity outer
+loop is deferred until an observable velocity source with quantified error
+is established, not required hardware in SIM-00. This choice deliberately
+does not guarantee stationary balance under unknown CG shifts; record
+blocked physical transfer for that operating domain.
+
+The existing EstimatedBalanceController owns a private PID and exposes
+no gain-change method. Fixed gains via new_with_pid are sufficient for
+SIM-07; dynamic adaptation is NOT currently supported by the qualified
+wrapper. Before any dynamic-gain experiment or neural supervisor, propose
+a separate qualified API on balance-control using pid-core PreserveIntegral
+only, atomic per accepted new sample (not a second PID step), preserve
+first-zero/reset, fault, saturation, freshness, geometry, deadline and
+watchdog gates; invalid proposals have an explicit transactional rejection,
+no state mutation or renewal. Limit gain range/rate by qualified policy;
+no bypass/inner mutable escape, no automatic Bumpless mode. Qualification
+must cover legacy behavior bit-for-bit, transitions, fault races and
+embedded timing. Until approved and separately qualified, this interface
+is a documented dependency, not an implemented capability or SIM-00
+software modification. No network or neural inference in SIM-00.
+
+### Frozen synthetic closed-loop manifest (proposed before R1 implementation)
+
+C2 uses F1 geometry with ideal actuator and F6 dynamic, each on level
+ground, a=0, initial position zero and zero v/omega, signed release angles.
+Nf=200,u=16, motor_sign=-1 for synthetic forward-positive mapping,
+max_steps_s=15000, PID integral bounds +/-15000 steps/s before polarity;
+max_abs_angle_mdeg=30000, lateral abs(up_y)<=sin(10 deg) Q30 rounded
+to nearest integer, allowable sample interval 1000..5000 us and
+max_sample_age_us=7000 (hard estimator timing domain 500..10000 us).
+Use production default estimator settings and explicitly serialize the
+complete configuration and version, identity calibration/mount, no
+acceleration aid, gyro-only continuation forbidden for primary C2.
+IMU 416Hz, ±4g and ±500 dps, quantization from ST datasheet (0.122 mg/LSB,
+17.5 mdps/LSB), zero residual bias/noise for nominal, nominal acquisition
+delay 0, computation 109 us, transport 0; separate filter sensitivity and
+latency cases in R1. Slew and torque feasibility as in F6. Synthetic fixture
+held at chosen release angle through initialization until actual estimator
+Valid/reference-ready; no fake time credit. Arm at completion of an accepted
+disarmed sample, while held; process first valid armed update (zero demand),
+release immediately at that zero command's application; t=0 is release.
+No override of estimator or first-zero. Record initialization/arming
+timestamps; fail if not ready within 5 s. No post-release immobilization.
+Gains selected only with search angles ±2 deg and training seeds; held-out
+±1.5 and ±2.5 deg, both signs, independently reserved. Do not select
+candidate using held-out results; freeze gains and manifest first.
+Primary GyroOnly=false; conditional separate characterization true only
+with explicit production qualified bounds from the synthetic sensor
+configuration, check episode expiry/recovery and report separately. Never
+use a permissive policy to rescue primary C2. A single rejected acceleration
+reference in the primary armed policy can latch GyroOnlyNotAllowed; this
+is a genuine supervision constraint, not a simulator defect.
+
+## 10. Prospective quantitative acceptance and reference fixtures
 
 Separate engineering targets from physical qualification. All thresholds
 below proposed before implementation; reviewer may request revision before
@@ -408,10 +596,34 @@ c_rel=0.005 N m s/rad, Froll=0.1 N, v_eps=0.01 m/s.
 Synthetic actuator index Nf=200,u=16, torque per wheel 0.3 N m at
 0 rad/s, 0.15 at 10 rad/s, 0 at 30 rad/s; no extrapolation; synthetic
 zero-bias sensor scale and ideal quantizer first, noise fixture separately.
-F3: F1 scaled by k=2, all force/torque/inertia/mass/loss scales.
+F3: F1 scaled by k=2,3,1.7, all force/torque/inertia/mass/loss scales.
+CE1 and CE2 as in section 8; apply known equal torque and compare only
+common valid contact-free trajectory prefixes.
 F4: independent locked axle pivot and nonlinear unforced mobile trajectory
 from independent equations/solver, same geometry but oracle must not link
-production mechanics. Reference compare horizons stop before contact.
+production mechanics. Locked axle means x fixed by external fixture, all
+motor/passive losses off, phi=-theta+constant; do not confuse electrical hold.
+For contact M5 use F5a=F1 with mu=0.05, initial theta=+/-0.05 rad, v=omega=0,
+normal guard 60 deg; F5b=F1 with mu=1, guard explicitly off, body envelope
+unchanged, same initial state. If another constraint terminates earlier,
+exercise the geometry root independently by prescribed kinematic sweep
+from 0 to 110 deg at 1 rad/s (not physical free fall); separately exercise
+N<=0 via independently prescribed state/loads. Guard-only F1 is a third
+termination fixture. Exact touching/invalid initial tests independently
+construct the corresponding geometry/contact state. Reference compare
+horizons stop before contact.
+F6 dynamic-control fixture: F1 geometry, passive losses zero, enabled
+c_em_i=0.05 N m s/rad per wheel (total 0.1), same synthetic rotor and
+command curves 0.3 at 0, 0.15 at 10 and 0 at 30 rad/s. F7 sensitivity:
+F6 with total c_em=0,0.005,0.02,0.05,0.2 separately; zero is a negative
+control, not nominal. F6 is fixed prospectively for R1 review, motivated
+by independent exploratory damping evidence, not measured motor data.
+All fixtures with fixed F1 geometry use r=0.05 m. C2 command slew limit
+50 rad/s² relative mechanical per wheel (equivalent 50*Nf*u/(2*pi)
+steps/s²), rate <=15000 input steps/s. Apply slew causally from zero at
+release, not instantaneous target jump; record clipping. Ideal speed
+constraint only for feasible torque and contact; no phase slip permitted
+in dynamic qualification. F6/D2 feasibility remains to demonstrate.
 Threshold notation absolute |error| unless stated; use SI and normalized
 scales 1 m, 1 rad, 1 m/s, 1 rad/s, 1 J, 1 N or 1 N m where relevant.
 
@@ -421,28 +633,30 @@ scales 1 m, 1 rad, 1 m/s, 1 rad/s, 1 J, 1 N or 1 N m where relevant.
 | M2 | 10,000 seeded admissible (theta,v,omega,tau) cases across theta +/-0.9 rad, v +/-0.5 m/s, omega +/-4 rad/s, tau +/-0.6 N m; symmetric mass and independent Newton–Euler residual <=1e-10 times max(1, RHS scale) per equation; reject invalid configurations and nonfinite states. RHS tests do not imply feasible contact. |
 | M3 | F1 unforced theta=+/-1e-5 rad, omega=0, v=0; compare small-angle analytic solution over 0.1 s, relative theta error <=1e-5 and increasing abs(theta). F4 nonlinear trajectories positive/negative 0.05 and 0.5 rad through first event; mirror symmetric within 1e-8 SI. |
 | M4 | F1 smooth unforced 0.2 s, theta=0.05, v=0.1, omega=0.1: absolute energy drift <=1e-8 J, generalized x momentum drift <=1e-8 kg m/s. F2 with no input, analogous interval, energy nonincrease within 1e-10 J/accepted step; power integral residual <=1e-7 J. |
-| M5 | Contact and body event sign tests: initial invalid, exactly touching at t=0, crossing at known root, no post-event trajectory; event time within 1 us of independent reference and contact residual within 1e-5 m for body vertex, or 1e-4 N for force threshold. No false successful balance after constraint break. |
+| M5 | F5a adhesion, F5b body/guard and explicit fixtures above, including contact lost N<=0, initially invalid/exactly boundary and crossing tests. Event time within 1 us of independent reference and residual within 1e-5 m for geometry or 1e-4 N for force threshold. No post-event data, no false successful balance. If free fall cannot reach a root, use the separately specified kinematic/force fixture, never count a missing event as PASS. |
 | A1 | Pulse count matches independent rational accumulator at each event (zero integer error); phase travel per external pulse 2*pi/(Nf*u), continuous commanded angle error <=1e-10 rad for up to 100,000 pulses; DIR reversal, hold, enable and resolution tested. |
-| A2 | Torque sign and reaction-pair power residual <=1e-10 N m or W; abs(tau_i) <= envelope +1e-12 N m; no artificial ideal speed when torque infeasible. Phase crossing, cycle slip, hold, disabled and freewheel classifications exact for deterministic synthetic fixtures. |
-| N1 | Smooth F1 and F2 trajectories step 100/50/25/12.5 us plus coarse 2/1/0.5 ms diagnostic convergence. Before roundoff dominates and away from discontinuities, RK4 observed order >=3.5 across coarse levels; at selected h, max state discrepancy <=1e-6 each SI component against independently converged reference (reference uncertainty <=1e-8). Test stiffness/envelope extremes; refuse unsupported h or reduce explicitly. |
-| N2 | 60 s unforced upright translation and bounded fixed-pivot oscillation oracle; finite states, max energy drift <=1e-6 J in conservative fixture, no unexpected events. Unstable falls end on events, not artificially integrated 60 s. |
+| A2 | Reaction-pair power residual <=1e-10 N m or W; abs(tau_i)<=T+1e-12 N m; disabled electromagnetic torque exactly zero, passive effects separately tested. Test each envelope knot, rotor stopped while high command rate, plus/minus pi/2 warning, 10 ms persistence, plus/minus pi well crossing (including exact boundary and reverse), hold, jam and reset; exact classifications with thresholds in section 4. No fake ideal following when torque infeasible, no automatic resync. |
+| N1 | Smooth F1 theta=0.05,v=0.1,omega=0.1 and F2 same state, unforced 0.2 s; F6 initially theta=0.01,v=omega=0, hold phase synchronized, duration 0.1 s. Compare h=100/50/25/12.5 us, coarse 2/1/0.5 ms on smooth intervals, observed order>=3.5 before roundoff on smooth cases only; all cases and nonsmooth envelope/phase crossings max component discrepancy <=1e-6 SI against independent converged reference uncertainty<=1e-8, compare event time <=1 us. Include stiffness and high pulse rate stress, refuse unsupported h or reduce explicitly. |
+| N2 | 60 s exact upright uniform translation is a smoke test only (nonzero pitch perturbation must diverge as M3); independent conservative hanging fixed-pivot pendulum around downward equilibrium, initial displacement 0.2 rad from downward, zero rate, 60 s, finite and energy drift <=1e-6 J. This separate oracle has no upright guard/contact model. Unstable falls end on events. |
 | S1 | Ideal analytical static pitch, pure axle acceleration, pure angular acceleration, pure centripetal and combined offset/rotation cases: f and gyro error <=1e-9 SI before quantization; transform all 24 proper mounting permutations. |
 | S2 | Half-LSB quantizer bound before clipping, documented ties away from zero, independently calculated integer conversion within one physical-unit LSB of raw-scale result; exact validity and saturation flags. Replay noise seed exact; synthetic zero-mean noise 100,000 draws mean within 5 sigma/sqrt(N), variance within 3% of configured variance for normal model; zero noise exactly zero. |
-| T1 | Event timestamps and precedence exact integer comparison for 10,000 periods including 416 Hz, 208 Hz and admissible 833 Hz, jitter, transport latency, drops, invalid data, watchdog expiration and simultaneous events; no future information or late demand applied. Test nominal 109 us, deadline exact boundary, boundary+1 us separately. |
-| C1 | Actual historical debug/release tests, fmt, strict clippy/rustdoc, RISC-V and ESP32-S3 checks pass unchanged. No plant state reaches control adapter or identifier. Fault, arming, first-zero and disarm match documented production lifecycle exactly; stage clock monotonic. |
-| C2 | Synthetic nominal F1 with initialized stationary fixture, ideal and dynamic motors separately, start at +/-2 deg with zero rates at release, 10 s horizon: seek PD gains representable as production rationals; hold-out positive/negative 1.5 and 2.5 deg, peak <=10 deg, after 2 s absolute pitch <=1 deg and RMS <=0.5 deg, no fall/contact/fault; position abs(x-x0)<=1 m; report nonzero drift separately (pitch control is not position control). No guarantee feasible. |
-| C3 | Report command saturation fraction, effort integral (steps/s)^2 s, peak displacement, settle defined as staying inside 1 deg to horizon; nominal acceptance saturation fraction <=10%, no deadline faults. Compare PD and PID with same held-out manifest, no requirement PID wins. |
-| R1 | Common-mode variations m, I, l, mw, Jw separately +/-20%, torque envelope -20%, delay 109/200 us and 0/1 dropped sample, with validated configurations; each one-factor case must be classified, and target robust subset (m,I,l individually +/-10%, other nominal, +/-1.5 deg) passes C2; factorial stress cases report full coverage and failures without claiming universal robust domain. |
-| R2 | Inject synthetic F=+/-0.1 N for 0.1 s at t=4 s in F1 nominal, no fall/fault/contact, return within 1 deg in <=2 s; stronger perturbation/out-of-domain and missing sample trains classify correctly, inhibit per production policy. |
-| I1 | F1 vs F3 ideal observations agree <=1e-8 SI over 0.2 s identical initial state/normalized drives; algorithm must report scale ambiguity, not unique absolute mass. Jacobian relative singular threshold 1e-6 after scaling; verify rank result with exact invariance/profile, insufficient excitation and noise cases. |
-| I2 | Fixed-axle fixture identifiable beta=mgl/C, noiseless calibrated gyro fall +/-0.05 and +/-0.15 rad pre-impact: estimate beta relative error <=1%, independent solver data; noisy synthetic sigma_gyro=0.002 rad/s and sigma_acc=0.02 m/s², 20 distinct seeds, median relative error <=5%, at least 18/20 <=10% or correctly reject insufficient information (report acceptance count; at least 15/20 must yield <=10% error). Never infer absolute m/C separately. |
-| I3 | Held-out falls +/-0.1 and +/-0.2 rad for 0.2 s, independent data, nominal beta deliberately +20% wrong: identified prediction angular RMSE <=0.01 rad, gyro RMSE <=0.05 rad/s, accel RMSE <=0.2 m/s², angular RMSE at least 20% lower than nominal on accepted noiseless cases. Report analogous noisy/mismatch outcomes and abstentions. Mobile active identification only for parameter combinations whose identifiability is demonstrated; pre-register extra fixture-specific thresholds before using results. |
-| D1 | Same executable/config/seed replay CSV and summary byte-identical; independent oracles, role-separated seeds, mutation detection for all mandated sign/reaction/inertia/accel/time/saturation/limit/truth/ambiguity defects. |
+| T1 | Existing exact timestamp/precedence tests 10,000 periods at 416,208,833 Hz within declared estimator timing, jitter, drops, invalid data, latency and independent watchdog. Include 109 us, deadline inclusive and +1 us; watchdog expiry between entry and completion, no ClockRegression on valid serial calls, immediate external inhibit and suppression even if wrapper succeeds; explicitly test 208 Hz margin, rejected intervals and late commands. |
+| C1 | Historical debug/release tests, fmt, strict clippy/rustdoc, RISC-V and ESP32-S3 checks pass; host workspace includes sim, embedded CI explicit three-package selection with prior flags. No production source changes or truth access. Lifecycle and stage clock monotonic exactly; tests preserve historical gates rather than literal workspace selector. |
+| C2 | Both ideal F1 and F6 dynamic with frozen section 9 manifest; fixed positive Ki PID, modal criterion section 9 required, PD negative control rejected. Held-out +/-1.5 and +/-2.5 deg, 60 s from release; peak abs(theta)<=10 deg, from 2 s abs(theta)<=1 deg and RMS<=0.5 deg; no fall, contact, fault, deadline or dynamic cycle slip/persistent loss. Separate motion gate: abs(x-x0)<=1 m throughout 60 s and abs(v)<=0.05 m/s after 2 s (record terminal drift); both angular and motion gates required, no claim of station keeping. No feasible gain -> FAIL, not reduction of horizon. |
+| C3 | Report command saturation, slew-limit and torque-limit fractions separately, effort integral (steps/s)^2 s, peak displacement, final velocity and settling forever within 1 deg to horizon; nominal acceptance command saturation<=10%, no deadline faults. Compare PD negative control and PID under identical manifest; PD never qualifies for ideal speed-input stability. |
+| R1 | Keep prior m,I,l,mw,Jw individually +/-20%, torque -20%, delay 109/200 us and 0/1 dropped sample; add a=+/-0.0005,+/-0.002 m, residual accel X bias +/-1,2,10 mg, synthetic filter on/off, total sensor-to-command nominal 1 ms (acquisition 0.35 ms, compute 109 us, transport 541 us; no actual I2C measurement), F7 damping and detent/friction sensitivity. Frozen nominal gains, all cases classified over 60 s or first event; robust required subset m,I,l individually +/-10% stays C2, including motion bounds; other cases exploratory stress classification, no promise of success. Offset/bias failures constrain transfer; no silently recentered physical tilt or retuning. Any proposed robust trim domain requires separate reviewed criteria. |
+| R2 | Matched nominal unperturbed and +/-5 N axle-force pulse for 0.1 s at t=4 s in each nominal fixture, horizon 60 s. Max pitch deviation from matched trace during pulse/recovery must be >=0.3 deg (otherwise fixture non-discriminating -> BLOCKED, review before changing); after pulse deviation <=0.2 deg within 2 s and stays <=0.2 deg for at least 2 s, C2 peak/fault/contact/slip and motion envelope still met. Stronger perturbations and missing trains correctly classify and inhibit; no retuning. |
+| I1 | F1 vs F3 k=2,3,1.7 and CE1/CE2 known equal torque, common valid prefix 0.2 s, identical IMU <=1e-8 SI. Require explicit scale and lumped-parameter ambiguity, not unique masses. Scaled sensitivity relative singular threshold 1e-6 algebraic diagnostic only; assess practical rank using noise-whitened sensitivities, profiles and uncertainty, insufficient excitation and noise; never equate numerical rank with identifiability. |
+| I2 | F4 fixed axle gravity-only, falls +/-0.05 and +/-0.15 rad, zero rate, 0.2 s pre-impact, independent solver. Noiseless beta=mgl/C relative error<=1%; noisy synthetic sigma_gyro=0.002 rad/s,sigma_acc=0.02 m/s², 20 distinct seeds, at least 18/20 estimates within 1% relative error (rejections count as non-success, report all); no fabricated individual parameters. Compare detent/friction mismatch and reject unsupported model or report predictive limits explicitly. |
+| I3 | Held-out F4 falls +/-0.1 and +/-0.2 rad, zero rate, 0.2 s; independent data, same known sensor geometry, nominal beta deliberately +20% wrong. At every amplitude/sign in noiseless data identified angular, gyro and accel RMSE each <=50% of corresponding wrong-nominal RMSE AND <=0.01 rad,0.05 rad/s,0.2 m/s² respectively; zero reference RMSE requires <=1e-8 SI independently converged tolerance. Lock reference thresholds from named wrong model, challenge mutation using that same wrong model (must fail each trajectory). Report noisy/mismatch outcomes against noise floor, reject unobservable or unsupported cases. Mobile active identification requires pre-registered additional observable parameter/trajectory contracts reviewed before results. |
+| D1 | Same executable/config/seed CSV and summary byte-identical; independent oracles, role-separated seeds; 100% of pre-registered non-equivalent mandated mutants killed (sign, reaction, inertia, acceleration, time, saturation, torque limit, truth, ambiguity); equivalent mutants require independent rationale, no excluded surviving non-equivalent mutant. |
 
-C2/R1/R2 are proposed synthetic development targets, not claims of achieved
-balance; if infeasible under production control and synthetic actuator,
-report failure and investigate model/controller domains with independent
-review prior to any threshold revision. Tests using ideal feedback truth
+C2/R1/R2 are revised prospective synthetic targets, not claims of achieved
+balance. Review results on aafc221 motivated the revision, not acceptance
+of an already observed candidate; stricter duration/modal/motion targets
+and new damping/fixtures need independent feasibility review prior to
+implementation. If infeasible, report failure and investigate without
+retrospective threshold changes or permissive policy substitution. Tests using ideal feedback truth
 can be mechanics diagnostics only, not C2. I2/I3 deliberately restrict first
 identification target to an observable ratio; mobile identification needs
 its own sensitivity and validation contract before experiments. A synthetic
@@ -452,16 +666,23 @@ No qualifying real-robot thresholds can be fixed without measured geometry,
 motor envelope, sensor calibration and safety envelope; label these BLOCKED
 for physical transfer, not software acceptance waived.
 
-## 10. Stage gates and independent review
+## 11. Stage gates and independent review
 
-SIM-02 implements mechanics and fixtures M1–M5, SIM-03 actuators A1–A2,
-SIM-04 integration N1–N2/T1 scheduler components, SIM-05 S1–S2,
+SIM-02 implements mechanics and algebraic fixtures M1–M2 only (M1 uniform
+translation verified algebraically; numerical 1 s replay belongs to SIM-04), with
+explicit M3–M5 deferred (not waived or marked PASS). SIM-03 actuators
+A1–A2 algebraic/discrete tests; any integration-dependent cases remain
+pending until SIM-04. SIM-04 implements integration N1–N2, M1 numerical replay, M3–M5 and
+remaining A1–A2 dynamic/event cases and T1 scheduler components. The
+full mechanical and actuator dynamic contract closes only after SIM-04.
+SIM-05 S1–S2,
 SIM-06 T1/C1 production adapter, SIM-07 C2–C3 gain search, SIM-08 R1–R2
 robustness, SIM-09 I1–I3 identification and prediction, SIM-10 independent
 qualification Q01–Q14 including D1, historical tests and host/embedded CI.
 No work beyond current gate without approval. Each stage has its own commit,
-test evidence and remaining limitations. Gain adaptation interface uses
-existing approved PID transition API; no neural model.
+test evidence and remaining limitations. Gain adaptation is an explicitly deferred, separately qualified wrapper
+API dependency (section 9); current fixed gains through existing APIs,
+no neural model.
 
 For SIM-01 independent reviewer: derive mass matrix, gravity and torque
 vector without consulting implementation (none exists); derive power and
@@ -473,3 +694,25 @@ for consistency, feasibility, independence and measurable definitions.
 Return PASS/FAIL/BLOCKED per topic with blocking issues and proposed
 criteria changes before coding. No IDLab, flash or motor operation is
 required or authorized for SIM-01; later physical transfer is separate.
+
+## 12. R1 review traceability
+
+Independent report at aafc221: B1–B3, Maj-1–10, O1–O7. Sections 3 and 6
+retain the validated mechanical and IMU equations. B1: section 9 modal
+criterion/PID, C2–C3/R1–R2. B2: section 4 explicit damping, F6/F7 and
+frozen slew. B3: section 11 stage gates, F5a/F5b and M5. Maj-1/2:
+passive detent/friction and phase/command-rate thresholds in section 4.
+Maj-3: events and N1; Maj-4: serial wrapper/independent gate, T1;
+Maj-5: explicit embedded CI package selectors; Maj-6/7: section 9 proposes
+separate qualified trim/gain interfaces, no invented measured velocity;
+Maj-8: CE1/CE2 and I1; Maj-9: I2/I3; Maj-10: frozen manifest and policy.
+O1 filter stand-ins; O2 scale factors; O3 hanging pivot oracle; O4 R2
+nontrivial excitation; O5 1 ms delay; O6 practical identifiability; O7
+Pololu references. All synthetic thresholds and architecture choices are
+proposals pending maintainer acceptance. Physical unknowns (motor damping,
+torque curves, detent, masses, CG, contact, sensor configuration and actual
+end-to-end delays) remain open; yaw/roll outside model. No reality claim.
+Review differential first; rerun independent linear stability, damping,
+contact fixtures, numerical, API and identification checks. A failed
+feasibility target remains FAIL/BLOCKED as appropriate; no stage advances
+without independent review and maintainer approval.
