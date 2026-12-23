@@ -62,7 +62,8 @@ pub struct Trial {
     pub speed_bound_ns: u64,
     /// Time spent approaching a requested speed rather than holding it.
     pub slew_bound_ns: u64,
-    /// Knot-sampled torque envelope occupancy, diagnostic approximation.
+    /// Trapezoidal knot-sampled torque envelope occupancy, rounded to ns.
+    /// Diagnostic approximation, not a continuous-time upper bound.
     pub torque_bound_ns: u64,
     pub trace: Vec<Trace>,
 }
@@ -103,12 +104,10 @@ fn torque_bound(point: Point) -> bool {
     })
 }
 
-fn torque_occupancy(start_bound: bool, end_bound: bool, interval_ns: u64) -> u64 {
-    if start_bound || end_bound {
-        interval_ns
-    } else {
-        0
-    }
+// Twice the trapezoidal occupancy, in half-nanosecond units. Round
+// once after the complete trajectory, not once per integration interval.
+fn torque_occupancy_twice_ns(start_bound: bool, end_bound: bool, interval_ns: u64) -> u64 {
+    (u64::from(start_bound) + u64::from(end_bound)) * interval_ns
 }
 
 fn infeasible_torque(error: &integrator::Error) -> bool {
@@ -303,6 +302,15 @@ impl Actuator {
         Ok(())
     }
 
+    fn is_inhibited(&self) -> Result<bool> {
+        Ok(match self {
+            Self::Ideal(clock) => {
+                clock.rate_steps_s() == 0.0 && clock.next_boundary_ns()?.is_none()
+            }
+            Self::Dynamic(drive) => drive.is_inhibited()?,
+        })
+    }
+
     fn point(&mut self, model: &Mechanics, motor: &Motor, state: State, at: u64) -> Result<Point> {
         match self {
             Self::Ideal(clock) => {
@@ -446,6 +454,13 @@ impl Actuator {
     }
 }
 
+fn verify_inhibited(actuator: &Actuator, adapter: &Adapter) -> Result<()> {
+    if !actuator.is_inhibited()? || adapter.demand().is_some() {
+        return Err("terminal inhibition incomplete".into());
+    }
+    Ok(())
+}
+
 /// One deterministic nominal scenario. Short horizons are useful only for
 /// regression; C2 requires the full frozen horizon and separate modal evidence.
 pub fn run(
@@ -494,6 +509,7 @@ pub fn run(
         torque_bound_ns: 0,
         trace: Vec::new(),
     };
+    let mut torque_twice_ns = 0_u64;
     let mut rms_integral = 0.0;
     let mut rms_duration = 0.0;
     while at < end {
@@ -535,8 +551,8 @@ pub fn run(
         if (initial_rate - f64::from(demand)).abs() > 1e-9 {
             result.slew_bound_ns += interval_ns;
         }
-        result.torque_bound_ns +=
-            torque_occupancy(torque_bound(point), torque_bound(segment.left), interval_ns);
+        torque_twice_ns +=
+            torque_occupancy_twice_ns(torque_bound(point), torque_bound(segment.left), interval_ns);
         result.effort_steps2_s += f64::from(demand).powi(2) * dt;
         let previous = state.pitch_rad.to_degrees();
         state = segment.state;
@@ -570,17 +586,20 @@ pub fn run(
         }
         if let Some(stop) = segment.stop {
             let events = adapter.inhibit_at(at)?;
-            if stop != Stop::Contact {
+            // The dynamic contact path already disables a stopped drive.
+            // The ideal clock must still be explicitly inhibited.
+            if stop != Stop::Contact || matches!(&actuator, Actuator::Ideal(_)) {
                 actuator.inhibit()?;
             }
+            verify_inhibited(&actuator, &adapter)?;
             result.stop = stop;
             result.trace.push(Trace {
                 time_ns: elapsed,
                 truth: state,
                 observation: None,
                 events,
-                applied_steps_s: None,
-                executed_steps_s: 0.0,
+                applied_steps_s: adapter.demand().map(common_rate).transpose()?,
+                executed_steps_s: actuator.rate(),
                 pid: None,
             });
             break;
@@ -595,14 +614,15 @@ pub fn run(
         )?;
         if let Some(fault) = adapter.fault() {
             actuator.inhibit()?;
+            verify_inhibited(&actuator, &adapter)?;
             result.stop = Stop::Control(fault);
             result.trace.push(Trace {
                 time_ns: elapsed,
                 truth: state,
                 observation,
                 events,
-                applied_steps_s: None,
-                executed_steps_s: 0.0,
+                applied_steps_s: adapter.demand().map(common_rate).transpose()?,
+                executed_steps_s: actuator.rate(),
                 pid: None,
             });
             break;
@@ -627,14 +647,15 @@ pub fn run(
                 {
                     events.extend(adapter.inhibit_at(at)?);
                     actuator.inhibit()?;
+                    verify_inhibited(&actuator, &adapter)?;
                     result.stop = Stop::InfeasibleTorque;
                     result.trace.push(Trace {
                         time_ns: elapsed,
                         truth: state,
                         observation,
                         events,
-                        applied_steps_s: None,
-                        executed_steps_s: 0.0,
+                        applied_steps_s: adapter.demand().map(common_rate).transpose()?,
+                        executed_steps_s: actuator.rate(),
                         pid: None,
                     });
                     break;
@@ -655,6 +676,7 @@ pub fn run(
             });
         }
     }
+    result.torque_bound_ns = torque_twice_ns.div_ceil(2);
     if rms_duration > 0.0 {
         result.rms_after_two_s_deg = Some((rms_integral / rms_duration).sqrt());
     }
@@ -668,10 +690,29 @@ mod tests {
 
     #[test]
     fn sim07_torque_occupancy_includes_both_limits() {
-        assert_eq!(torque_occupancy(true, false, 100), 100);
-        assert_eq!(torque_occupancy(false, true, 100), 100);
-        assert_eq!(torque_occupancy(true, true, 100), 100);
-        assert_eq!(torque_occupancy(false, false, 100), 0);
+        assert_eq!(torque_occupancy_twice_ns(true, false, 100), 100);
+        assert_eq!(torque_occupancy_twice_ns(false, true, 100), 100);
+        assert_eq!(torque_occupancy_twice_ns(true, true, 100), 200);
+        assert_eq!(torque_occupancy_twice_ns(false, false, 100), 0);
+        let half_ticks = torque_occupancy_twice_ns(true, false, 1)
+            + torque_occupancy_twice_ns(false, true, 1);
+        assert_eq!(half_ticks.div_ceil(2), 1);
+    }
+
+    #[test]
+    fn sim07_inhibition_clears_pending_target_and_field() {
+        let model = mechanics().unwrap();
+        for fixture in [Fixture::IdealF1, Fixture::DynamicF6] {
+            let motor = motor(fixture).unwrap();
+            let state = State::default();
+            let mut actuator = Actuator::new(fixture, &model, &motor, state, 0).unwrap();
+            actuator.authorize(1000).unwrap();
+            // The instantaneous rate is zero, but a STEP/ramp is pending.
+            assert_eq!(actuator.rate(), 0.0);
+            assert!(!actuator.is_inhibited().unwrap());
+            actuator.inhibit().unwrap();
+            assert!(actuator.is_inhibited().unwrap());
+        }
     }
 
     #[test]

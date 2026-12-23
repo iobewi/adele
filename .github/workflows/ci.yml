@@ -30,6 +30,7 @@ jobs:
       - run: cargo test -p balance-sim --test sensor -- --nocapture
       - run: python3 scripts/sim05-mutations.py
       - run: python3 scripts/sim06-mutations.py
+      - run: python3 scripts/test_sim07_screen.py
       - run: python3 scripts/sim07-mutations.py
       - run: cargo test -p pid-core --test observability -- --nocapture
       - run: cargo test --release --workspace

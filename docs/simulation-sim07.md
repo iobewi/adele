@@ -114,3 +114,28 @@ An infeasible ideal constraint terminates with the supported prefix and
 explicit inhibition instead of discarding all accumulated evidence (m-21).
 Independent differential qualification is required; no mutation-score or
 C2/C3 requalification claim is made here.
+
+## SIM-07-R2 — diagnostic and inhibition consolidation
+
+Qualified base: `f3064efcb5726fc5d9b9c8ae560445106927efb3` (R1).
+No changes to gains, the embedded crates, or the frozen contract.
+
+* m-22: training-only regressions cover settling, saturated production PID
+  samples, command speed-bound duration and nonzero torque occupancy.
+  The deliberately excessive gain in the short saturation test is not a
+  candidate gain and does not participate in search or validation.
+* Torque occupancy supersedes R1's endpoint union with the trapezoidal
+  average of the two Boolean endpoint indicators. Half-nanoseconds are
+  accumulated exactly and rounded once at the end. This is a sampled
+  estimate, neither an upper bound nor an exact continuous-time measurement.
+  The independent R1 reference for the F6 PD training case (1/0/0.01,
+  +2 degrees) was 49.70 ms; the new regression checks a narrow interval
+  around that value. Independent quantitative requalification is required.
+* Terminal traces report actual adapter demand and actuator rate. An explicit
+  check verifies no demand, no pending STEP/ramp and, for F6, a disabled
+  field. A stopped dynamic contact is already inhibited by Drive.
+* O-8: the existing host CI job runs the small Python screening unit tests.
+  Training, held-out and modal campaigns remain local to the qualifier.
+
+The historical R1 evidence remains unchanged. R2's differential qualification
+must establish the actual metric error, retained C2/C3 and mutation coverage.
