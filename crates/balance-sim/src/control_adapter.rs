@@ -248,8 +248,16 @@ impl Adapter {
         if self.fault.is_some() {
             return Ok(None);
         }
+        // A successful calculation does not renew the command held by the plant.
         let age = self
             .anchor_us
+            .into_iter()
+            .chain(
+                self.last_applied
+                    .filter(|_| self.demand.is_some())
+                    .map(|t| t / 1000),
+            )
+            .min()
             .map(|t| {
                 add(add(t, self.max_age_us)?, 1)?
                     .checked_mul(1000)

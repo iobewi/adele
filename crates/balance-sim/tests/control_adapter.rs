@@ -508,3 +508,150 @@ fn r1_m16_pipeline_ramp_and_discontinuity() {
             .unwrap()
     );
 }
+
+#[test]
+fn r2_m17_applied_command_expires_despite_fresh_computations() {
+    for transport_at_expiry in [false, true] {
+        let (mut a, index) = ready(416, 7000);
+        let calendar = schedule(416);
+        for i in index..index + 2 {
+            let (at, latency) = calendar.at(i).unwrap();
+            advance(&mut a, at);
+            let mut o = observation(at);
+            o.gyro_mdeg_s[1] = axis(20_000);
+            a.acquire(o, latency, false).unwrap();
+            advance(&mut a, at + 1_000_000);
+        }
+        let demand = a.demand().unwrap();
+        assert_ne!(demand, VelocityCommand::ZERO);
+        let (last, _) = calendar.at(index + 1).unwrap();
+        let expiry = (last / 1000 + 7001) * 1000;
+        for i in index + 2..index + 4 {
+            let (at, mut latency) = calendar.at(i).unwrap();
+            let finish = at + latency.delivery_ns + latency.completion_ns;
+            latency.transport_ns = if transport_at_expiry {
+                expiry - finish
+            } else {
+                100_000_000
+            };
+            advance(&mut a, at);
+            a.acquire(observation(at), latency, false).unwrap();
+            assert!(advance(&mut a, finish)
+                .iter()
+                .any(|e| matches!(e, Event::Completed(Ok(EstimatedCycle::Command(_))))));
+            assert_eq!(a.demand(), Some(demand));
+        }
+        assert_eq!(a.watchdog_deadline_ns().unwrap(), Some(expiry));
+        advance(&mut a, expiry - 1);
+        assert_eq!(a.demand(), Some(demand));
+        assert_eq!(
+            advance(&mut a, expiry),
+            vec![Event::Inhibited(Fault::Watchdog)]
+        );
+        assert_eq!(a.demand(), None);
+        assert_eq!(a.fault(), Some(Fault::Watchdog));
+        assert!(advance(&mut a, expiry + 200_000_000).is_empty());
+    }
+}
+
+#[test]
+fn r2_m18_arriving_command_age_boundary_with_fresh_anchor() {
+    for age_us in [7000, 7001] {
+        let (mut a, index) = ready(416, 7000);
+        let calendar = schedule(416);
+        let (first, _) = calendar.at(index).unwrap();
+        let arrival = (first / 1000 + age_us) * 1000;
+        for i in index..index + 3 {
+            let (at, mut latency) = calendar.at(i).unwrap();
+            let finish = at + latency.delivery_ns + latency.completion_ns;
+            latency.transport_ns = if i == index {
+                arrival - finish
+            } else {
+                100_000_000
+            };
+            advance(&mut a, at);
+            a.acquire(observation(at), latency, false).unwrap();
+            assert!(advance(&mut a, finish)
+                .iter()
+                .any(|e| matches!(e, Event::Completed(Ok(EstimatedCycle::Command(_))))));
+        }
+        assert_eq!(a.demand(), None);
+        assert!(a.watchdog_deadline_ns().unwrap().unwrap() > arrival);
+        let events = advance(&mut a, arrival);
+        if age_us == 7000 {
+            assert_eq!(events, vec![Event::Applied(VelocityCommand::ZERO)]);
+            assert_eq!(a.demand(), Some(VelocityCommand::ZERO));
+            assert_eq!(a.fault(), None);
+        } else {
+            assert_eq!(events, vec![Event::Inhibited(Fault::Watchdog)]);
+            assert_eq!(a.demand(), None);
+            assert_eq!(a.fault(), Some(Fault::Watchdog));
+        }
+    }
+}
+
+#[test]
+fn r2_m18_simultaneous_transport_keeps_both_commands_in_order() {
+    let (mut a, index) = ready(416, 7000);
+    let calendar = schedule(416);
+    let (first, mut latency) = calendar.at(index).unwrap();
+    let (second, fast) = calendar.at(index + 1).unwrap();
+    let arrival = second + fast.delivery_ns + fast.completion_ns + fast.transport_ns;
+    latency.transport_ns = arrival - first - latency.delivery_ns - latency.completion_ns;
+    advance(&mut a, first);
+    a.acquire(observation(first), latency, false).unwrap();
+    advance(&mut a, second);
+    let mut o = observation(second);
+    o.gyro_mdeg_s[1] = axis(20_000);
+    a.acquire(o, fast, false).unwrap();
+    let log = advance(&mut a, second + fast.delivery_ns + fast.completion_ns);
+    let command = log
+        .iter()
+        .find_map(|e| match e {
+            Event::Completed(Ok(EstimatedCycle::Command(v))) => Some(*v),
+            _ => None,
+        })
+        .unwrap();
+    assert_ne!(command, VelocityCommand::ZERO);
+    assert_eq!(a.demand(), None);
+    assert_eq!(
+        advance(&mut a, arrival),
+        vec![
+            Event::Applied(VelocityCommand::ZERO),
+            Event::Applied(command)
+        ]
+    );
+    assert_eq!(a.demand(), Some(command));
+}
+
+#[test]
+fn r2_m18_disarm_and_reset_cancel_transport() {
+    for reset in [false, true] {
+        let (mut a, index) = ready(416, 7000);
+        let calendar = schedule(416);
+        let (first, fast) = calendar.at(index).unwrap();
+        advance(&mut a, first);
+        a.acquire(observation(first), fast, false).unwrap();
+        advance(&mut a, first + 1_000_000);
+        let (second, mut latency) = calendar.at(index + 1).unwrap();
+        latency.transport_ns = 4_000_000;
+        advance(&mut a, second);
+        a.acquire(observation(second), latency, false).unwrap();
+        let finish = second + latency.delivery_ns + latency.completion_ns;
+        advance(&mut a, finish);
+        assert_eq!(a.demand(), Some(VelocityCommand::ZERO));
+        assert_eq!(
+            a.next_event_ns().unwrap(),
+            Some(finish + latency.transport_ns)
+        );
+        if reset {
+            a.reset().unwrap();
+        } else {
+            a.disarm().unwrap();
+        }
+        assert_eq!(a.demand(), None);
+        assert_eq!(a.next_event_ns().unwrap(), None);
+        assert!(advance(&mut a, finish + 100_000_000).is_empty());
+        assert_eq!(a.fault(), None);
+    }
+}

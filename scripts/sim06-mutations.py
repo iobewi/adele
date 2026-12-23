@@ -29,6 +29,12 @@ MUTANTS = [
     ("control_adapter.rs", "add(add(t, self.max_age_us)?, 1)?", "add(t, self.max_age_us)?", "control_adapter", "r1_m16_watchdog"),
     ("control_adapter.rs", "self.fault = None;", "/* retain fault */", "control_adapter", "r1_m16_watchdog"),
     ("control_adapter.rs", "pub fn reset(&mut self) -> Result<(), Fault> {\n        if self.pending.is_some()", "pub fn reset(&mut self) -> Result<(), Fault> {\n        if false", "control_adapter", "r1_m16_watchdog"),
+    ("control_adapter.rs", ".filter(|_| self.demand.is_some())", ".filter(|_| false)", "control_adapter", "r2_m17"),
+    ("control_adapter.rs", "at / 1000 - acquisition_ns / 1000 > self.max_age_us", "at / 1000 - acquisition_ns / 1000 > self.max_age_us + 1", "control_adapter", "r2_m18_arriving"),
+    ("control_adapter.rs", "at / 1000 - acquisition_ns / 1000 > self.max_age_us", "at / 1000 - acquisition_ns / 1000 >= self.max_age_us", "control_adapter", "r2_m18_arriving"),
+    ("control_adapter.rs", "while self\n            .transport", "if self\n            .transport", "control_adapter", "r2_m18_simultaneous"),
+    ("control_adapter.rs", "self.gyro_origin_us = None;\n        self.transport.clear();", "self.gyro_origin_us = None;\n        /* retain transport */", "control_adapter", "r2_m18_disarm"),
+    ("control_adapter.rs", "self.waiting.clear();\n        self.transport.clear();", "self.waiting.clear();\n        /* retain transport */", "control_adapter", "r2_m18_disarm"),
 ]
 # Re-anchor current names; the Brownian expression occurs in two paths:
 # mutate both, because the contractual property applies to both paths.

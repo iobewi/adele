@@ -50,7 +50,15 @@ single overwrite slot. Commands mature in (delivery timestamp, acquisition
 timestamp) order, including equal-time completion/transport; an older command
 that arrives after a newer applied command is explicitly suppressed. A command
 whose acquisition age exceeds the configured watchdog age at transport
-completion latches Watchdog instead of applying stale demand. Queue exhaustion
+completion latches Watchdog instead of applying stale demand. SIM-06-R2 also
+schedules the expiry of the currently applied command independently of the
+latest successful calculation, using its acquisition timestamp (floor to
+microseconds) and the existing inclusive maximum age. At the first invalid
+microsecond the adapter latches Watchdog, clears demand and all in-flight
+transport, before processing equal-time arrivals or completions. A newly
+applied command renews only the applied-command anchor; calculation alone
+does not renew it. This is a simulator-side output safety gate, not a change
+to the embedded controller or proof of a physical motor cutoff. Queue exhaustion
 latches QueueBudget. All transport is canceled on inhibition, production
 fault, disarm or reset. Explicit reset is refused while the production
 callback is in flight.
