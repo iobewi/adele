@@ -347,7 +347,8 @@ impl Drive {
                 // The clock has already authorized the edge by integrating
                 // signed phase, including edges exactly at a zero-rate knot.
                 // The post-knot rate is the next interval's motor input.
-                next.phase.apply_executed_step(edge.direction, next.enabled)?;
+                next.phase
+                    .apply_executed_step(edge.direction, next.enabled)?;
                 report.step_edges += 1;
                 report.sample = next.plant(model, motor, loads).evaluate(next.state)?;
                 let phase = report.sample.motors.ok_or(Error::NonfiniteCalculation)?[0].phase;

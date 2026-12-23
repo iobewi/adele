@@ -79,7 +79,9 @@ impl TorqueCurve {
             let lo = a.speed_rad_s.value;
             let hi = b.speed_rad_s.value;
             if speed >= lo && speed <= hi {
-                if speed == lo {
+                // A constant segment has an exact value. Evaluating it as a
+                // weighted sum can create a fictitious change of limiting curve.
+                if speed == lo || a.torque_nm.value == b.torque_nm.value {
                     return (a.torque_nm.value, true);
                 }
                 if speed == hi {
@@ -150,18 +152,30 @@ impl PulsePhase {
     /// Apply exactly one externally authorized event. No pulse on disabled
     /// driver or zero rate; rejection leaves phase and count unchanged.
     pub fn step(&mut self, direction: i8, enabled: bool, rate_rad_s: f64) -> Result<(), Error> {
-        if !rate_rad_s.is_finite() || rate_rad_s * f64::from(direction) <= 0.0 {
+        if !enabled
+            || !rate_rad_s.is_finite()
+            || !matches!(direction, -1 | 1)
+            || rate_rad_s * f64::from(direction) <= 0.0
+        {
             return Err(Error::InvalidCommand);
         }
-        self.apply_executed_step(direction, enabled)
+        self.apply_step_count(direction)
     }
 
     /// Only for an edge already authorized by the causal STEP clock. Its
     /// accumulated phase may reach an integer exactly at a zero-rate knot.
-    pub(crate) fn apply_executed_step(&mut self, direction: i8, enabled: bool) -> Result<(), Error> {
-        if !enabled || !matches!(direction, -1 | 1) {
+    pub(crate) fn apply_executed_step(
+        &mut self,
+        direction: i8,
+        enabled: bool,
+    ) -> Result<(), Error> {
+        if !matches!(direction, -1 | 1) || !enabled {
             return Err(Error::InvalidCommand);
         }
+        self.apply_step_count(direction)
+    }
+
+    fn apply_step_count(&mut self, direction: i8) -> Result<(), Error> {
         let next = self
             .count
             .checked_add(i64::from(direction))

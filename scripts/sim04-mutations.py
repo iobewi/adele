@@ -62,6 +62,10 @@ motor("nonfinite sync origin", "if !rotor_angle_rad.is_finite() {", "if false {"
 motor("nonfinite electrical frequency", "|| !frequency.is_finite()", "|| false")
 motor("nonfinite raw torque", "if !raw.is_finite() {", "if false {")
 motor("nonfinite passive output", "if ![\n            available,", "if false && ![\n            available,")
+# Exact previously surviving SIM-03 mutations from the SIM-04 independent archive.
+motor("N01 nonfinite command", "if !command.position_rad.is_finite()", "if false && !command.position_rad.is_finite()")
+motor("N02 nonfinite rotor", "            || !rotor_angle_rad.is_finite()\n            || !rotor_rate_rad_s.is_finite()\n", "")
+motor("N06 nonfinite pair energy or power", "if !energy_j.is_finite() || !power_w.is_finite()", "if false")
 
 def temporal(name, module, old, new, target="scheduler", filt=""):
     add("T", name, module, old, new, target, filt)

@@ -72,6 +72,64 @@ fn pulse_count_travel_reversal_hold_disable_and_resolution() {
 }
 
 #[test]
+fn equal_torque_plateaus_have_exact_constant_capacity() {
+    let mut p = parameters();
+    p.rotor_curve = curve(&[(0.0, 0.3), (30.0, 0.3)]);
+    p.command_curve = p.rotor_curve.clone();
+    let motor = Motor::new(p).unwrap();
+    for i in 0..=1000 {
+        let rate = 30.0 * f64::from(i) / 1000.0;
+        let sample = motor.evaluate(command(0.0, -rate), 0.0, rate).unwrap();
+        assert_eq!(sample.available_nm, 0.3);
+    }
+}
+
+#[test]
+fn nonfinite_command_and_rotor_inputs_are_invalid_commands() {
+    let motor = Motor::new(parameters()).unwrap();
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for (c, angle, rate) in [
+            (command(value, 0.0), 0.0, 0.0),
+            (command(0.0, value), 0.0, 0.0),
+            (command(0.0, 0.0), value, 0.0),
+            (command(0.0, 0.0), 0.0, value),
+        ] {
+            assert_eq!(motor.evaluate(c, angle, rate), Err(Error::InvalidCommand));
+        }
+    }
+}
+
+#[test]
+fn pair_rejects_nonfinite_power_after_passive_correction() {
+    let model = Mechanics::new(f1()).unwrap();
+    let mut p = parameters();
+    p.rotor_curve = curve(&[(0.0, 1e200), (1e200, 1e200)]);
+    p.command_curve = p.rotor_curve.clone();
+    p.field_damping_nm_s_rad = q(1e100);
+    p.passive = Some(Passive {
+        detent_nm: q(1e200),
+        friction_nm: q(0.0),
+        phase_rad: q(-FRAC_PI_2),
+        smoothing_rad_s: q(1.0),
+    });
+    let motor = Motor::new(p).unwrap();
+    assert_eq!(
+        evaluate_pair(
+            &model,
+            [&motor; 2],
+            State {
+                velocity_m_s: 1e119,
+                ..State::default()
+            },
+            [command(0.0, 0.0); 2],
+            ExternalLoads::default(),
+            YawConstraint::None,
+        ),
+        Err(Error::NonfiniteCalculation)
+    );
+}
+
+#[test]
 fn co_rotation_hold_and_disabled() {
     let motor = Motor::new(parameters()).unwrap();
     for speed in [0.0, 5.0, 10.0, 20.0, -5.0, -10.0, -20.0] {
