@@ -694,8 +694,8 @@ mod tests {
         assert_eq!(torque_occupancy_twice_ns(false, true, 100), 100);
         assert_eq!(torque_occupancy_twice_ns(true, true, 100), 200);
         assert_eq!(torque_occupancy_twice_ns(false, false, 100), 0);
-        let half_ticks = torque_occupancy_twice_ns(true, false, 1)
-            + torque_occupancy_twice_ns(false, true, 1);
+        let half_ticks =
+            torque_occupancy_twice_ns(true, false, 1) + torque_occupancy_twice_ns(false, true, 1);
         assert_eq!(half_ticks.div_ceil(2), 1);
     }
 
