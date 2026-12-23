@@ -191,17 +191,25 @@ struct Trial {
     work: f64,
 }
 
-fn rk4(plant: Plant<'_>, s: State, p: Point, dt: u32) -> Result<Trial, Error> {
+fn rk4<'a>(
+    plant_at: &impl Fn(f64) -> Plant<'a>,
+    s: State,
+    p: Point,
+    elapsed_ns: f64,
+    dt: u32,
+) -> Result<Trial, Error> {
     let h = f64::from(dt) / SECOND_NS;
     let k1 = derivative(s, p);
     let s2 = shifted(s, k1, h * 0.5)?;
-    let p2 = plant.evaluate(s2)?;
+    let midpoint = plant_at(elapsed_ns + f64::from(dt) * 0.5);
+    let p2 = midpoint.evaluate(s2)?;
     let k2 = derivative(s2, p2);
     let s3 = shifted(s, k2, h * 0.5)?;
-    let p3 = plant.evaluate(s3)?;
+    let p3 = midpoint.evaluate(s3)?;
     let k3 = derivative(s3, p3);
     let s4 = shifted(s, k3, h)?;
-    let p4 = plant.evaluate(s4)?;
+    let endpoint = plant_at(elapsed_ns + f64::from(dt));
+    let p4 = endpoint.evaluate(s4)?;
     let k4 = derivative(s4, p4);
     let mean = std::array::from_fn(|i| (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]) / 6.0);
     let next = shifted(s, mean, h)?;
@@ -211,7 +219,7 @@ fn rk4(plant: Plant<'_>, s: State, p: Point, dt: u32) -> Result<Trial, Error> {
     }
     Ok(Trial {
         state: next,
-        end: plant.evaluate(next)?,
+        end: endpoint.evaluate(next)?,
         stages: [p2, p3, p4],
         work,
     })
@@ -240,13 +248,57 @@ pub fn advance(
     end_ns: u64,
     limits: Limits,
 ) -> Result<Advance, Error> {
+    advance_with(|_| plant, initial, start_ns, end_ns, limits)
+}
+
+/// Interpolate the authorized rate, but never the executed STEP position.
+/// The caller splits segments at every rate knot and STEP edge.
+pub(crate) fn advance_rate_ramp(
+    plant: Plant<'_>,
+    initial: State,
+    start_ns: u64,
+    end_ns: u64,
+    end_rate_rad_s: f64,
+    limits: Limits,
+) -> Result<Advance, Error> {
+    let duration = end_ns.checked_sub(start_ns).ok_or(Error::TimeRegression)? as f64;
+    let plant_at = |elapsed: f64| {
+        if let Plant::Steppers { model, motors, mut commands, loads, yaw } = plant {
+            if duration > 0.0 && elapsed > 0.0 {
+                for command in &mut commands {
+                    if command.rate_rad_s == end_rate_rad_s {
+                        continue;
+                    }
+                    command.rate_rad_s = if elapsed >= duration {
+                        end_rate_rad_s
+                    } else {
+                        command.rate_rad_s
+                            + (end_rate_rad_s - command.rate_rad_s) * (elapsed / duration)
+                    };
+                }
+            }
+            Plant::Steppers { model, motors, commands, loads, yaw }
+        } else {
+            plant
+        }
+    };
+    advance_with(plant_at, initial, start_ns, end_ns, limits)
+}
+
+fn advance_with<'a>(
+    plant_at: impl Fn(f64) -> Plant<'a>,
+    initial: State,
+    start_ns: u64,
+    end_ns: u64,
+    limits: Limits,
+) -> Result<Advance, Error> {
     if limits.max_step_ns == 0 || limits.max_step_ns > 2_000_000 || limits.max_trials == 0 {
         return Err(Error::InvalidLimits);
     }
     if end_ns < start_ns {
         return Err(Error::TimeRegression);
     }
-    let initial_sample = plant.evaluate(initial)?;
+    let initial_sample = plant_at(0.0).evaluate(initial)?;
     let mut result = Advance {
         time_ns: start_ns,
         state: initial,
@@ -272,7 +324,8 @@ pub fn advance(
                 return Err(Error::TrialBudget);
             }
             result.trials += 1;
-            let trial = rk4(plant, result.state, result.sample, dt)?;
+            let elapsed = (result.time_ns - start_ns) as f64;
+            let trial = rk4(&plant_at, result.state, result.sample, elapsed, dt)?;
             let stage_changed = trial.stages.iter().any(|&p| changed(result.sample, p));
             let end_changed = changed(result.sample, trial.end);
             if (stage_changed || end_changed) && dt > 1 {

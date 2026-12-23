@@ -541,3 +541,85 @@ fn drive_executes_step_edges_only_after_previous_interval() {
     assert_eq!(paused.count(), 1);
     assert_eq!(stop.sample.motors.unwrap()[0].electromagnetic_nm, 0.0);
 }
+
+#[test]
+fn slewed_drive_has_no_instantaneous_rate_jump() {
+    let model = Mechanics::new(f1()).unwrap();
+    let motor = motor();
+    let mut drive = balance_sim::drive::Drive::synchronized_slewed(
+        &model,
+        &motor,
+        State::default(),
+        0,
+        15_000,
+        20.0,
+    )
+    .unwrap();
+    drive.authorize(true, 1000).unwrap();
+    assert_eq!(drive.rate_steps_s(), 0.0);
+    let report = drive
+        .advance_to(
+            &model,
+            &motor,
+            1_000_000,
+            ExternalLoads::default(),
+            limits(100_000),
+        )
+        .unwrap();
+    assert_eq!(report.step_edges, 0);
+    assert!(report.termination.is_none());
+    near(drive.rate_steps_s() * motor.step_increment_rad(), 0.02, 1e-10);
+    // Relative damping reacts to the *gradually* moving field before
+    // the first discrete phase increment.
+    assert!(report.state.velocity_m_s > 0.0);
+    drive.authorize(true, -1000).unwrap();
+    let rate = drive.rate_steps_s();
+    assert!(rate > 0.0);
+    drive.authorize(false, 0).unwrap();
+    assert_eq!(drive.rate_steps_s(), 0.0);
+}
+
+#[test]
+fn a2_continuous_phase_unloaded_rotor_ramp() {
+    let motor = motor();
+    let inertia = f1().wheel_inertia_kg_m2.value / 2.0;
+    let field = |t: f64| {
+        if t <= 20.0 {
+            (0.5 * t * t, t)
+        } else {
+            (200.0 + 20.0 * (t - 20.0), 20.0)
+        }
+    };
+    for sign in [-1.0, 1.0] {
+        let derivative = |t: f64, y: [f64; 2]| {
+            let (position, rate) = field(t);
+            let sample = motor.evaluate(Command {
+                enabled: true,
+                position_rad: sign * position,
+                rate_rad_s: sign * rate,
+            }, y[0], y[1]).unwrap();
+            assert_eq!(sample.phase.well, 0.0);
+            [y[1], sample.transmitted_nm / inertia]
+        };
+        let h = 0.0001;
+        let mut y = [0.0; 2];
+        let mut tracker = Synchronism::synchronized(0);
+        for k in 0..210_000 {
+            let t = f64::from(k) * h;
+            let a = derivative(t, y);
+            let b = derivative(t + h / 2.0, std::array::from_fn(|i| y[i] + h * a[i] / 2.0));
+            let c = derivative(t + h / 2.0, std::array::from_fn(|i| y[i] + h * b[i] / 2.0));
+            let d = derivative(t + h, std::array::from_fn(|i| y[i] + h * c[i]));
+            y = std::array::from_fn(|i| y[i] + h * (a[i] + 2.0 * b[i] + 2.0 * c[i] + d[i]) / 6.0);
+            let (position, rate) = field(f64::from(k + 1) * h);
+            let sample = motor.evaluate(Command {
+                enabled: true,
+                position_rad: sign * position,
+                rate_rad_s: sign * rate,
+            }, y[0], y[1]).unwrap();
+            tracker.observe(u64::try_from(k + 1).unwrap() * 100_000, sample.phase).unwrap();
+        }
+        assert!(!tracker.latched_loss());
+        near(y[1], sign * 20.0, 0.1);
+    }
+}

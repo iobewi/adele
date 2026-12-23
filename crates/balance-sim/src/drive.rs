@@ -1,7 +1,7 @@
-//! Causal common-mode STEP/plant execution over authorized constant-rate
-//! segments. Rate slew, controller transport and ideal/jam constraints are
-//! intentionally separate from this initial SIM-04 component.
-use crate::clock::{self, PulseClock, Synchronism};
+//! Causal common-mode STEP/plant execution, with constant-rate or slewed
+//! authorization. Controller transport and ideal/jam constraints are separate.
+use crate::clock::{self, PulseClock, StepEdge, Synchronism};
+use crate::slew::SlewClock;
 use crate::integrator::{self, Limits, Plant, Point, Termination};
 use crate::mechanics::{Mechanics, State};
 use crate::motor::{self, ExternalLoads, Motor, PulsePhase, YawConstraint};
@@ -42,9 +42,66 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 #[derive(Clone, Copy, Debug)]
+enum DriveClock {
+    Constant(PulseClock),
+    Slewed(SlewClock),
+}
+
+impl DriveClock {
+    fn time_ns(self) -> u64 {
+        match self {
+            Self::Constant(c) => c.time_ns(),
+            Self::Slewed(c) => c.time_ns(),
+        }
+    }
+
+    fn rate(self) -> f64 {
+        match self {
+            Self::Constant(c) => f64::from(c.rate()),
+            Self::Slewed(c) => c.rate_steps_s(),
+        }
+    }
+
+    fn authorize(&mut self, rate: i32) -> bool {
+        match self {
+            Self::Constant(c) => c.authorize(rate),
+            Self::Slewed(c) => c.authorize(rate),
+        }
+    }
+
+    fn disable(&mut self) {
+        match self {
+            Self::Constant(c) => c.disable(),
+            Self::Slewed(c) => c.disable(),
+        }
+    }
+
+    fn next_boundary(self) -> Result<Option<u64>, clock::Error> {
+        match self {
+            Self::Constant(c) => c.next_edge_ns(),
+            Self::Slewed(c) => c.next_boundary_ns(),
+        }
+    }
+
+    fn advance_to(&mut self, time: u64) -> Result<Option<StepEdge>, clock::Error> {
+        match self {
+            Self::Constant(c) => c.advance_to(time),
+            Self::Slewed(c) => c.advance_to(time),
+        }
+    }
+
+    fn end_rate(self, time: u64) -> Result<f64, clock::Error> {
+        match self {
+            Self::Constant(c) => Ok(f64::from(c.rate())),
+            Self::Slewed(c) => c.segment_end_rate(time),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct Drive {
     state: State,
-    clock: PulseClock,
+    clock: DriveClock,
     phase: PulsePhase,
     tracker: Synchronism,
     enabled: bool,
@@ -76,7 +133,7 @@ impl Drive {
         let rotor = state.position_m / model.parameters().wheel_radius_m.value - state.pitch_rad;
         Ok(Self {
             state,
-            clock: PulseClock::new(time_ns, max_steps_s)?,
+            clock: DriveClock::Constant(PulseClock::new(time_ns, max_steps_s)?),
             phase: motor.synchronized_phase(rotor)?,
             tracker: Synchronism::synchronized(time_ns),
             enabled: false,
@@ -84,11 +141,34 @@ impl Drive {
         })
     }
 
+    /// Initialize with a causal mechanical slew bound in rad/s².
+    pub fn synchronized_slewed(
+        model: &Mechanics,
+        motor: &Motor,
+        state: State,
+        time_ns: u64,
+        max_steps_s: i32,
+        acceleration_rad_s2: f64,
+    ) -> Result<Self, Error> {
+        let mut drive = Self::synchronized(model, motor, state, time_ns, max_steps_s)?;
+        drive.clock = DriveClock::Slewed(SlewClock::new(
+            time_ns,
+            max_steps_s,
+            acceleration_rad_s2 / motor.step_increment_rad(),
+        )?);
+        Ok(drive)
+    }
+
+    /// The causal rate, not the requested target.
+    pub fn rate_steps_s(&self) -> f64 {
+        self.clock.rate()
+    }
+
     pub const fn count(&self) -> i64 {
         self.phase.count()
     }
 
-    pub const fn time_ns(&self) -> u64 {
+    pub fn time_ns(&self) -> u64 {
         self.clock.time_ns()
     }
 
@@ -96,8 +176,8 @@ impl Drive {
         self.tracker
     }
 
-    /// The caller authorizes the already slew-limited rate at the present
-    /// timestamp. No autosynchronization, command renewal or retroactive STEP.
+    /// Authorize a rate target (slewed mode) or an already-limited rate
+    /// (constant mode). No resynchronization or retroactive STEP.
     pub fn authorize(&mut self, enabled: bool, rate_steps_s: i32) -> Result<bool, Error> {
         if self.stopped {
             return Err(Error::Stopped);
@@ -112,7 +192,7 @@ impl Drive {
     }
 
     fn plant<'a>(&self, model: &'a Mechanics, motor: &'a Motor, loads: ExternalLoads) -> Plant<'a> {
-        let rate = f64::from(self.clock.rate()) * motor.step_increment_rad();
+        let rate = self.clock.rate() * motor.step_increment_rad();
         Plant::Steppers {
             model,
             motors: [motor; 2],
@@ -150,6 +230,8 @@ impl Drive {
             step_edges: 0,
             termination: None,
         };
+        let phase = report.sample.motors.ok_or(Error::NonfiniteCalculation)?[0].phase;
+        next.tracker.observe(next.time_ns(), phase)?;
         loop {
             let time = next.time_ns();
             if !report.sample.mechanics.contact.status.is_supported() {
@@ -164,7 +246,7 @@ impl Drive {
                 break;
             }
             let mut boundary = end_ns;
-            if let Some(edge) = next.clock.next_edge_ns()? {
+            if let Some(edge) = next.clock.next_boundary()? {
                 boundary = boundary.min(edge);
             }
             if let Some(expiry) = next.tracker.warning_deadline_ns()? {
@@ -177,11 +259,12 @@ impl Drive {
             if remaining == 0 {
                 return Err(integrator::Error::TrialBudget.into());
             }
-            let segment = integrator::advance(
+            let segment = integrator::advance_rate_ramp(
                 next.plant(model, motor, loads),
                 next.state,
                 time,
                 boundary,
+                next.clock.end_rate(boundary)? * motor.step_increment_rad(),
                 Limits {
                     max_trials: remaining,
                     ..limits
@@ -208,7 +291,7 @@ impl Drive {
                 break;
             }
             if let Some(edge) = next.clock.advance_to(boundary)? {
-                let rate = f64::from(next.clock.rate()) * motor.step_increment_rad();
+                let rate = next.clock.rate() * motor.step_increment_rad();
                 next.phase.step(edge.direction, next.enabled, rate)?;
                 report.step_edges += 1;
                 report.sample = next.plant(model, motor, loads).evaluate(next.state)?;

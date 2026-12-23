@@ -41,16 +41,35 @@ identification or hardware operation is included.
   latches, exact 2^53 guard (m-6). These are tests of the initial components,
   not a substitute for complete independent SIM-04 qualification.
 
+## SIM-04b — causal rate and unloaded rotor
+
+- The optional slewed common-mode drive starts at zero rate and uses an
+  integer signed phase accumulator, splitting at every STEP edge, target
+  rate and zero crossing. Rate targets are clipped to at most 15000 STEP/s.
+  Acceleration is supplied in relative mechanical rad/s², converted to
+  STEP/s² and quantized down to 10^-6 STEP/s². Rate limits remain in the
+  actual motor envelope, not in the electrical phase derivative.
+- A noninteger target/zero crossing is reached on the next nanosecond tick;
+  the last tick has reduced acceleration. The phase integral is exact for
+  that explicitly discretized piecewise-linear rate (not for an arbitrary
+  real-valued continuous ramp). Signed residual survives a commanded
+  stop/reversal; an immediate disable clears the unexecuted residual.
+- The integrator uses that causal rate at each RK4 stage, applying a
+  discrete position increment only at the subsequent STEP edge. Legacy
+  constant-rate drive remains available for independent timing fixtures.
+- Tests use an integer quadratic oracle for the 2000 STEP/s² ramp,
+  partition-invariance, immediate inhibition, reversals and clipping, and
+  the continuous-phase A2 unloaded F6 ramp in both directions. The latter
+  is a scalar rotor oracle, not the free planar robot or jam constraint.
+
 ## Remaining before SIM-04 qualification
 
 - Complete and independently demonstrate M3/M5 event roots, N1 nonsmooth
   accuracy and stiffness/high-rate stress, N2 separate hanging pendulum,
-  dynamic A2 continuous-phase unloaded-ramp oracle, ideal feasible
-  velocity/anchored/jam constraints, causal slew-limited pulse generation
-  (no instant target jump), timed warning transitions and exact persistence
-  event emission, T1 scheduler/deadline/independent watchdog queues.
-  The initial clock accepts authorized rates only, not unslewed controller
-  demand. No controller adapter or IMU model is implemented.
+  ideal feasible velocity/anchored/jam constraints, full dynamic A2 and
+  independent slew-rate qualification, timed warning transitions and exact
+  persistence event emission, T1 scheduler/deadline/independent watchdog
+  queues. No controller adapter or IMU model is implemented.
 - Explicit numerical event safety for crossing-and-return, including
   stage-bound uncertainty rejection beyond the initial stage checks.
 - O-4: remaining 16 mechanical mutations; m-1: remaining complementary
