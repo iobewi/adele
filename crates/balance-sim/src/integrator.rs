@@ -149,7 +149,12 @@ pub struct Advance {
 type Vector = [f64; 4];
 
 fn vector(s: State) -> Vector {
-    [s.position_m, s.pitch_rad, s.velocity_m_s, s.pitch_rate_rad_s]
+    [
+        s.position_m,
+        s.pitch_rad,
+        s.velocity_m_s,
+        s.pitch_rate_rad_s,
+    ]
 }
 
 fn state(v: Vector) -> State {

@@ -106,7 +106,9 @@ impl PulseClock {
     /// Move to or before the next edge. Never silently skip an edge.
     /// Rejected advances are transactional.
     pub fn advance_to(&mut self, time_ns: u64) -> Result<Option<StepEdge>, Error> {
-        let duration = time_ns.checked_sub(self.time_ns).ok_or(Error::TimeRegression)?;
+        let duration = time_ns
+            .checked_sub(self.time_ns)
+            .ok_or(Error::TimeRegression)?;
         let edge = self.next_edge_ns()?;
         if edge.is_some_and(|next| time_ns > next) {
             return Err(Error::SkippedEdge);
@@ -115,7 +117,9 @@ impl PulseClock {
         let mut count = self.count;
         let event = if edge == Some(time_ns) {
             let direction = self.rate.signum() as i8;
-            count = count.checked_add(i64::from(direction)).ok_or(Error::Overflow)?;
+            count = count
+                .checked_add(i64::from(direction))
+                .ok_or(Error::Overflow)?;
             remainder -= i128::from(direction) * SECOND;
             Some(StepEdge {
                 time_ns,
@@ -192,11 +196,7 @@ impl Synchronism {
 
     /// Apply a phase observation at a chronological event. Before applying
     /// an equal-time clear, latch any continuous warning lasting >=10 ms.
-    pub fn observe(
-        &mut self,
-        time_ns: u64,
-        phase: crate::motor::PhaseStatus,
-    ) -> Result<(), Error> {
+    pub fn observe(&mut self, time_ns: u64, phase: crate::motor::PhaseStatus) -> Result<(), Error> {
         if time_ns < self.time_ns {
             return Err(Error::TimeRegression);
         }
@@ -208,7 +208,10 @@ impl Synchronism {
             return Err(Error::InvalidPhase);
         }
         let mut next = *self;
-        if self.warning_deadline_ns()?.is_some_and(|deadline| time_ns >= deadline) {
+        if self
+            .warning_deadline_ns()?
+            .is_some_and(|deadline| time_ns >= deadline)
+        {
             next.persistent_loss = true;
         }
         let well = phase.well as i64;

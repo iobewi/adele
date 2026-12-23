@@ -111,12 +111,7 @@ impl Drive {
         }
     }
 
-    fn plant<'a>(
-        &self,
-        model: &'a Mechanics,
-        motor: &'a Motor,
-        loads: ExternalLoads,
-    ) -> Plant<'a> {
+    fn plant<'a>(&self, model: &'a Mechanics, motor: &'a Motor, loads: ExternalLoads) -> Plant<'a> {
         let rate = f64::from(self.clock.rate()) * motor.step_increment_rad();
         Plant::Steppers {
             model,

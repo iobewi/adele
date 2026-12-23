@@ -28,7 +28,14 @@ fn m1_and_n2_uniform_translation_integrated() {
         velocity_m_s: 0.1,
         ..State::default()
     };
-    let one = advance(mechanical(&model), initial, 0, 1_000_000_000, limits(100_000)).unwrap();
+    let one = advance(
+        mechanical(&model),
+        initial,
+        0,
+        1_000_000_000,
+        limits(100_000),
+    )
+    .unwrap();
     assert!(one.termination.is_none());
     near(one.state.position_m, 0.1, 1e-10);
     near(one.state.velocity_m_s, 0.1, 1e-10);
@@ -81,7 +88,11 @@ fn m3_small_angle_growth_and_mirror_symmetry() {
         assert_eq!(pos.time_ns, neg.time_ns);
         near(pos.state.pitch_rad, -neg.state.pitch_rad, 1e-8);
         near(pos.state.position_m, -neg.state.position_m, 1e-8);
-        near(pos.state.pitch_rate_rad_s, -neg.state.pitch_rate_rad_s, 1e-8);
+        near(
+            pos.state.pitch_rate_rad_s,
+            -neg.state.pitch_rate_rad_s,
+            1e-8,
+        );
         near(pos.state.velocity_m_s, -neg.state.velocity_m_s, 1e-8);
         assert!(pos.termination.is_some());
         assert!(neg.termination.is_some());
@@ -199,7 +210,12 @@ fn motor() -> Motor {
 type V = [f64; 4];
 
 fn as_vector(s: State) -> V {
-    [s.position_m, s.pitch_rad, s.velocity_m_s, s.pitch_rate_rad_s]
+    [
+        s.position_m,
+        s.pitch_rad,
+        s.velocity_m_s,
+        s.pitch_rate_rad_s,
+    ]
 }
 
 // Independent frozen-fixture Newton-Euler elimination; no production
@@ -237,8 +253,8 @@ fn reference_rhs(y: V, fixture: u8) -> V {
     let inertia = 0.03 + 2.0 * (offset * offset + 0.15 * 0.15);
     let total_force = wheel_translation + 2.0 * p * omega * omega;
     // Eliminate lateral axle acceleration first; back substitute into translation.
-    let alpha = (body_rotation - arm_mass * total_force / 2.9)
-        / (inertia - arm_mass * arm_mass / 2.9);
+    let alpha =
+        (body_rotation - arm_mass * total_force / 2.9) / (inertia - arm_mass * arm_mass / 2.9);
     let acceleration = (total_force - arm_mass * alpha) / 2.9;
     [v, omega, acceleration, alpha]
 }
@@ -252,9 +268,7 @@ fn reference(initial: State, fixture: u8, end: u64, step: u64) -> V {
     for _ in 0..end / step {
         let k1 = reference_rhs(y, fixture);
         let stage = |terms: &[(f64, V)]| {
-            std::array::from_fn(|i| {
-                y[i] + h * terms.iter().map(|(a, k)| a * k[i]).sum::<f64>()
-            })
+            std::array::from_fn(|i| y[i] + h * terms.iter().map(|(a, k)| a * k[i]).sum::<f64>())
         };
         let k2 = reference_rhs(stage(&[(1.0 / 5.0, k1)]), fixture);
         let k3 = reference_rhs(stage(&[(3.0 / 40.0, k1), (9.0 / 40.0, k2)]), fixture);
@@ -339,14 +353,11 @@ fn n1_f6_stepper_stages_recompute_torque() {
     let plant = Plant::Steppers {
         model: &model,
         motors: [&motor; 2],
-        commands: [
-            Command {
-                enabled: true,
-                position_rad: -0.01,
-                rate_rad_s: 0.0,
-            };
-            2
-        ],
+        commands: [Command {
+            enabled: true,
+            position_rad: -0.01,
+            rate_rad_s: 0.0,
+        }; 2],
         loads: ExternalLoads::default(),
         yaw: YawConstraint::None,
     };
@@ -429,8 +440,10 @@ fn t1_non_accumulating_periodic_clock() {
             let tick = periodic_deadline_ns(0, n, hz).unwrap();
             assert_eq!(tick, n * 1_000_000_000 / u64::from(hz));
             let period_us = tick / 1000 - last / 1000;
-            assert!(period_us == 1_000_000 / u64::from(hz)
-                || period_us == (1_000_000_u64).div_ceil(u64::from(hz)));
+            assert!(
+                period_us == 1_000_000 / u64::from(hz)
+                    || period_us == (1_000_000_u64).div_ceil(u64::from(hz))
+            );
             last = tick;
         }
     }
@@ -476,7 +489,10 @@ fn m6_exact_well_limit_rejected() {
             position_rad: sign * limit,
             rate_rad_s: 0.0,
         };
-        assert_eq!(motor.evaluate(command, 0.0, 0.0), Err(MotorError::NonfiniteCalculation));
+        assert_eq!(
+            motor.evaluate(command, 0.0, 0.0),
+            Err(MotorError::NonfiniteCalculation)
+        );
     }
 }
 
@@ -489,19 +505,37 @@ fn drive_executes_step_edges_only_after_previous_interval() {
             .unwrap();
     assert!(!drive.authorize(true, 1000).unwrap());
     let first = drive
-        .advance_to(&model, &motor, 999_999, ExternalLoads::default(), limits(100_000))
+        .advance_to(
+            &model,
+            &motor,
+            999_999,
+            ExternalLoads::default(),
+            limits(100_000),
+        )
         .unwrap();
     assert_eq!(first.step_edges, 0);
     assert_eq!(drive.count(), 0);
     let at = drive
-        .advance_to(&model, &motor, 1_000_000, ExternalLoads::default(), limits(100_000))
+        .advance_to(
+            &model,
+            &motor,
+            1_000_000,
+            ExternalLoads::default(),
+            limits(100_000),
+        )
         .unwrap();
     assert_eq!(at.step_edges, 1);
     assert_eq!(drive.count(), 1);
     let mut paused = drive;
     paused.authorize(false, 0).unwrap();
     let stop = paused
-        .advance_to(&model, &motor, 2_000_000, ExternalLoads::default(), limits(100_000))
+        .advance_to(
+            &model,
+            &motor,
+            2_000_000,
+            ExternalLoads::default(),
+            limits(100_000),
+        )
         .unwrap();
     assert_eq!(stop.step_edges, 0);
     assert_eq!(paused.count(), 1);
