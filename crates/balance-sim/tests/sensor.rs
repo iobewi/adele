@@ -477,6 +477,12 @@ fn s2_causal_filter_step_ramp_and_physical_knots() {
 
 #[test]
 fn s2_transactional_validation_and_time() {
+    let mut invalid_scale = config();
+    invalid_scale.gyro.scale[0] = Q(-1.0);
+    assert_eq!(
+        Sensor::new(invalid_scale, 0, Ideal::default()),
+        Err(Error::InvalidConfiguration)
+    );
     let mut cfg = config();
     cfg.accel.noise_sigma_si[0] = Q(0.01);
     let mut sensor = Sensor::new(cfg, 10, Ideal::default()).unwrap();
