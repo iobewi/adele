@@ -101,15 +101,50 @@ identification or hardware operation is included.
   power, motion and integrated work; explicit tests reject inconsistent
   velocity, acceleration, disabled ideal driver and infeasible torque.
 
+## SIM-04d — event queues and independent inhibition
+
+- Host-only scheduler accepts explicitly scripted observation outcomes
+  (missing, dropped, invalid, accepted), not IMU values or PID output from
+  production. Acquisition, delivery, serial entry/projection/completion,
+  transport/application, disturbance and independent inhibit have separate
+  integer-nanosecond events. Periodic acquisitions use the existing rational
+  deadline helper. Nonnegative delays are explicit inputs; equal-time
+  acquisition is unique, queued delivery ordered, callbacks non-overlapping.
+- The scheduler mirrors the qualified production timing boundaries: floor
+  ns to us, inclusive 250 us estimator and control budgets, age expired
+  strictly above configured maximum (anchor is accepted acquisition,
+  not delivery or completion), gyro episode expires at exactly 500 ms.
+  A continuing scripted gyro episode cannot renew its origin. Test fixture
+  construction assumes already-armed, independent authorization; real reset,
+  estimator readiness, first-zero cycle and gyro authorization remain SIM-06.
+- External watchdog is scheduled even without samples and checked before
+  queued work, including during a synthetic callback. Latch inhibits pending
+  and later demands, including a coincident transport event. Serial callback
+  completion can still be recorded, but never refreshes an expired anchor.
+  Newer accepted generations supersede pending older transport results.
+- The drive boundary integrates with previous inputs then discards a
+  coincident STEP on external inhibit, without increasing the phase count.
+  A separate right-continuous sample reflects applied loads and commands.
+  Contact stops the trajectory; load changes do not inject impulse. Queue
+  and time errors are explicit, rejected scheduler/drive advances are
+  transactional. Scheduler clone-on-advance is a host simplicity choice,
+  not a real-time or memory budget guarantee.
+- Tests: 10000 rational periods at each of 416, 208 and 833 Hz, deterministic
+  delivery jitter, 109 us compute, 250/251 us boundaries, dropped/missing
+  observations and invalid intervals, expiry mid-cycle, expiry/transport
+  tie, serial queue, exact gyro expiry, and expiry/STEP tie with the actual
+  drive. The real production callback remains deferred to SIM-06; this
+  timing fixture cannot qualify the production wrapper by itself.
+
 ## Remaining before SIM-04 qualification
 
 - Complete and independently demonstrate M3/M5 event roots, N1 nonsmooth
   accuracy and stiffness/high-rate stress, N2 separate hanging pendulum,
   full independent constraint qualification and feasibility event roots,
   full dynamic A2 and independent slew-rate qualification, timed warning
-  transitions and exact
-  persistence event emission, T1 scheduler/deadline/independent watchdog
-  queues. No controller adapter or IMU model is implemented.
+  transitions and exact persistence event emission, complete independent
+  T1 scheduler qualification (production callback deferred to SIM-06).
+  No controller adapter or IMU model is implemented.
 - Explicit numerical event safety for crossing-and-return, including
   stage-bound uncertainty rejection beyond the initial stage checks.
 - O-4: remaining 16 mechanical mutations; m-1: remaining complementary

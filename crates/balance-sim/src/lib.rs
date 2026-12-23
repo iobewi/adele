@@ -12,4 +12,5 @@ pub mod drive;
 pub mod integrator;
 pub mod mechanics;
 pub mod motor;
+pub mod scheduler;
 pub mod slew;

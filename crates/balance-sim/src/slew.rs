@@ -140,6 +140,14 @@ impl SlewClock {
         Ok(self.rate_after(ticks) as f64 / RATE_SCALE as f64)
     }
 
+    /// Discard a coincident STEP without counting it, on an independent inhibit.
+    pub(crate) fn inhibit_at(&mut self, time_ns: u64) -> Result<(), Error> {
+        self.segment_end_rate(time_ns)?;
+        self.time_ns = time_ns;
+        self.disable();
+        Ok(())
+    }
+
     /// Advance to a ramp knot, STEP edge, or earlier timestamp. Refuses to
     /// skip either event. Rejected advances are transactional.
     pub fn advance_to(&mut self, time_ns: u64) -> Result<Option<StepEdge>, Error> {

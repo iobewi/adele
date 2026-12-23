@@ -90,6 +90,13 @@ impl DriveClock {
         }
     }
 
+    fn inhibit_at(&mut self, time: u64) -> Result<(), clock::Error> {
+        match self {
+            Self::Constant(c) => c.inhibit_at(time),
+            Self::Slewed(c) => c.inhibit_at(time),
+        }
+    }
+
     fn end_rate(self, time: u64) -> Result<f64, clock::Error> {
         match self {
             Self::Constant(c) => Ok(f64::from(c.rate())),
@@ -214,6 +221,31 @@ impl Drive {
         loads: ExternalLoads,
         limits: Limits,
     ) -> Result<Report, Error> {
+        self.advance_internal(model, motor, end_ns, loads, limits, false)
+    }
+
+    /// Advance using previous inputs, then inhibit before a coincident STEP.
+    /// No earlier pulse is lost, and no new pulse is permitted at the boundary.
+    pub fn advance_to_inhibit(
+        &mut self,
+        model: &Mechanics,
+        motor: &Motor,
+        end_ns: u64,
+        loads: ExternalLoads,
+        limits: Limits,
+    ) -> Result<Report, Error> {
+        self.advance_internal(model, motor, end_ns, loads, limits, true)
+    }
+
+    fn advance_internal(
+        &mut self,
+        model: &Mechanics,
+        motor: &Motor,
+        end_ns: u64,
+        loads: ExternalLoads,
+        limits: Limits,
+        inhibit: bool,
+    ) -> Result<Report, Error> {
         if self.stopped {
             return Err(Error::Stopped);
         }
@@ -239,10 +271,24 @@ impl Drive {
                     first_unsupported_ns: time,
                     contact: report.sample.mechanics.contact,
                 });
+                next.clock.disable();
+                next.enabled = false;
                 next.stopped = true;
                 break;
             }
             if time == end_ns {
+                if inhibit && next.enabled {
+                    next.clock.inhibit_at(time)?;
+                    next.enabled = false;
+                    report.sample = next.plant(model, motor, loads).evaluate(next.state)?;
+                    if !report.sample.mechanics.contact.status.is_supported() {
+                        report.termination = Some(Termination {
+                            first_unsupported_ns: time,
+                            contact: report.sample.mechanics.contact,
+                        });
+                        next.stopped = true;
+                    }
+                }
                 break;
             }
             let mut boundary = end_ns;
@@ -286,11 +332,18 @@ impl Drive {
             report.sample = segment.sample;
             if segment.termination.is_some() {
                 report.termination = segment.termination;
-                next.clock.advance_to(segment.time_ns)?;
+                next.clock.inhibit_at(segment.time_ns)?;
+                next.enabled = false;
                 next.stopped = true;
                 break;
             }
-            if let Some(edge) = next.clock.advance_to(boundary)? {
+            if inhibit && boundary == end_ns {
+                next.clock.inhibit_at(boundary)?;
+                next.enabled = false;
+                report.sample = next.plant(model, motor, loads).evaluate(next.state)?;
+                let phase = report.sample.motors.ok_or(Error::NonfiniteCalculation)?[0].phase;
+                next.tracker.observe(boundary, phase)?;
+            } else if let Some(edge) = next.clock.advance_to(boundary)? {
                 let rate = next.clock.rate() * motor.step_increment_rad();
                 next.phase.step(edge.direction, next.enabled, rate)?;
                 report.step_edges += 1;

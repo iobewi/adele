@@ -103,6 +103,20 @@ impl PulseClock {
         ))
     }
 
+    /// Consume time up to an inhibit event, discarding a coincident STEP
+    /// before it is counted. No earlier edge may be skipped.
+    pub(crate) fn inhibit_at(&mut self, time_ns: u64) -> Result<(), Error> {
+        if time_ns < self.time_ns {
+            return Err(Error::TimeRegression);
+        }
+        if self.next_edge_ns()?.is_some_and(|edge| time_ns > edge) {
+            return Err(Error::SkippedEdge);
+        }
+        self.time_ns = time_ns;
+        self.disable();
+        Ok(())
+    }
+
     /// Move to or before the next edge. Never silently skip an edge.
     /// Rejected advances are transactional.
     pub fn advance_to(&mut self, time_ns: u64) -> Result<Option<StepEdge>, Error> {
