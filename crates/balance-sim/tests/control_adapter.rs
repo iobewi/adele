@@ -81,6 +81,7 @@ fn ready_policy(hz: u32, max_age_us: u64, allow: bool) -> (Adapter, u64) {
     let calendar = schedule(hz);
     let mut index = 0;
     loop {
+        assert!(index < 10_000, "initialization did not converge");
         let (at, _) = calendar.at(index).unwrap();
         advance(&mut a, at);
         a.initialize_sample(observation(at), Immobility::Maintained)
@@ -91,6 +92,7 @@ fn ready_policy(hz: u32, max_age_us: u64, allow: bool) -> (Adapter, u64) {
         }
     }
     loop {
+        assert!(index < 10_000, "reference did not become ready");
         let (at, latency) = calendar.at(index).unwrap();
         advance(&mut a, at);
         a.acquire(observation(at), latency, false).unwrap();
@@ -317,4 +319,171 @@ fn t1_actual_gyro_only_episode_deadline() {
     assert_eq!(a.fault(), None);
     assert!(advance(&mut a, expiry).contains(&Event::Inhibited(Fault::Watchdog)));
     assert_eq!(a.demand(), None);
+}
+
+#[test]
+fn r1_m4_initialization_fault_cancels_applied_and_queued_demand() {
+    let (mut a, index) = ready(416, 7000);
+    for i in index..index + 2 {
+        let (at, latency) = schedule(416).at(i).unwrap();
+        advance(&mut a, at);
+        let mut o = observation(at);
+        o.gyro_mdeg_s[1] = axis(20_000);
+        a.acquire(o, latency, false).unwrap();
+        advance(&mut a, at + 1_000_000);
+    }
+    assert!(a.demand().is_some_and(|v| v != VelocityCommand::ZERO));
+    let (at, mut latency) = schedule(416).at(index + 2).unwrap();
+    latency.transport_ns = 2_000_000;
+    advance(&mut a, at);
+    a.acquire(observation(at), latency, false).unwrap();
+    let finish = at + latency.delivery_ns + latency.completion_ns;
+    advance(&mut a, finish);
+    assert!(a.demand().is_some_and(|v| v != VelocityCommand::ZERO));
+    let error = Fault::Production(EstimatedFault::EstimateNotReady);
+    assert_eq!(
+        a.initialize_sample(observation(finish), Immobility::Maintained),
+        Err(error)
+    );
+    assert_eq!(a.fault(), Some(error));
+    assert_eq!(a.demand(), None);
+    assert_eq!(a.next_event_ns().unwrap(), None);
+    a.inhibit();
+    assert_eq!(a.demand(), None);
+    assert!(advance(&mut a, finish + 1_000_000_000).is_empty());
+    assert_eq!(a.fault(), Some(error));
+    a.reset().unwrap();
+    assert_eq!(a.fault(), None);
+    assert_eq!(a.demand(), None);
+    assert!(a
+        .arm(ArmAuthorization::caller_asserts_runtime_and_physical_qualification())
+        .is_err());
+}
+
+#[test]
+fn r1_m14_long_transport_preserves_each_authorized_command() {
+    for delay in [2_403_846, 2_404_000, 4_000_000] {
+        let (mut a, index) = ready(416, 7000);
+        let mut expected = Vec::new();
+        let mut observed = Vec::new();
+        for i in index..index + 20 {
+            let (at, mut latency) = schedule(416).at(i).unwrap();
+            latency.transport_ns = delay;
+            for e in advance(&mut a, at) {
+                if let Event::Applied(v) = e {
+                    observed.push(v);
+                }
+            }
+            let mut o = observation(at);
+            o.gyro_mdeg_s[1] = axis(1000 * (i - index) as i32);
+            a.acquire(o, latency, false).unwrap();
+            for e in advance(&mut a, at + latency.delivery_ns + latency.completion_ns) {
+                match e {
+                    Event::Completed(Ok(EstimatedCycle::Command(v))) => expected.push(v),
+                    Event::Applied(v) => observed.push(v),
+                    _ => {}
+                }
+            }
+        }
+        let (last, latency) = schedule(416).at(index + 19).unwrap();
+        for e in advance(&mut a, last + latency.delivery_ns + latency.completion_ns + delay) {
+            if let Event::Applied(v) = e {
+                observed.push(v);
+            }
+        }
+        assert_eq!(expected.len(), 20);
+        assert_eq!(observed, expected);
+        assert_eq!(a.fault(), None);
+    }
+}
+
+#[test]
+fn r1_m14_reordered_transport_does_not_restore_old_command() {
+    let (mut a, index) = ready(416, 7000);
+    let (first, mut latency) = schedule(416).at(index).unwrap();
+    latency.transport_ns = 4_500_000;
+    advance(&mut a, first);
+    a.acquire(observation(first), latency, false).unwrap();
+    let (second, fast) = schedule(416).at(index + 1).unwrap();
+    advance(&mut a, second);
+    let mut o = observation(second);
+    o.gyro_mdeg_s[1] = axis(20_000);
+    a.acquire(o, fast, false).unwrap();
+    advance(&mut a, second + 1_000_000);
+    let demand = a.demand().unwrap();
+    assert_ne!(demand, VelocityCommand::ZERO);
+    let late = first + latency.delivery_ns + latency.completion_ns + latency.transport_ns;
+    assert!(advance(&mut a, late).contains(&Event::Suppressed(first)));
+    assert_eq!(a.demand(), Some(demand));
+}
+
+#[test]
+fn r1_m16_watchdog_and_reset_boundaries() {
+    let (mut a, i) = ready(416, 7000);
+    let (at, latency) = schedule(416).at(i).unwrap();
+    advance(&mut a, at);
+    a.acquire(observation(at), latency, false).unwrap();
+    let entry = at + latency.delivery_ns;
+    advance(&mut a, entry);
+    assert_eq!(a.reset(), Err(Fault::Busy));
+    assert!(a.snapshot().is_none());
+    advance(&mut a, at + 1_000_000);
+    let expiry = (at / 1000 + 7001) * 1000;
+    assert_eq!(a.watchdog_deadline_ns().unwrap(), Some(expiry));
+    advance(&mut a, expiry - 1);
+    assert_eq!(a.fault(), None);
+    assert!(a.demand().is_some());
+    assert!(advance(&mut a, expiry).contains(&Event::Inhibited(Fault::Watchdog)));
+    a.reset().unwrap();
+    assert_eq!(a.fault(), None);
+    assert!(a
+        .begin_initialization(ImmobilizationAssertion::caller_asserts_physical_immobilization())
+        .unwrap());
+}
+
+#[test]
+fn r1_m15_pipeline_inhibition_keeps_shared_clock() {
+    use balance_sim::observation_pipeline::Pipeline;
+    use balance_sim::sensor::{Config as SensorConfig, Ideal, STANDARD_GRAVITY_M_S2};
+    use balance_sim::sensor_clock::ClockedSensor;
+    let (mut a, index) = ready(416, 7000);
+    let ideal = Ideal {
+        accel_m_s2: [0.0, 0.0, STANDARD_GRAVITY_M_S2],
+        gyro_rad_s: [0.0; 3],
+    };
+    let schedule = schedule(416);
+    let sensor = ClockedSensor::new(SensorConfig::nominal(13), a.time_ns(), 1000, ideal).unwrap();
+    let mut pipeline = Pipeline::new(sensor, schedule, index).unwrap();
+    assert_eq!(a.inhibit(), vec![Event::Inhibited(Fault::ExternalInhibit)]);
+    for _ in 0..20 {
+        let t = pipeline.next_event_ns(&a).unwrap();
+        let (_, events) = pipeline.advance_to(&mut a, t, ideal, ideal, false).unwrap();
+        assert!(!events.iter().any(|e| matches!(e, Event::Applied(_))));
+        assert_eq!(a.demand(), None);
+        assert_eq!(a.time_ns(), t);
+    }
+}
+
+#[test]
+fn r1_m16_pipeline_ramp_and_discontinuity() {
+    use balance_sim::observation_pipeline::Pipeline;
+    use balance_sim::sensor::{
+        Config as SensorConfig, Domain, Ideal, Quantizer, STANDARD_GRAVITY_M_S2,
+    };
+    use balance_sim::sensor_clock::ClockedSensor;
+    let calendar = schedule(1000);
+    let zero = Ideal::default();
+    let left = Ideal { accel_m_s2: [1.0, 0.0, 0.0], ..zero };
+    let right = Ideal { gyro_rad_s: [0.0, 1.0, 0.0], ..left };
+    let mut cfg = SensorConfig::nominal(13);
+    cfg.gyro.filter_tau_s = None;
+    let sensor = ClockedSensor::new(cfg, 0, 1, zero).unwrap();
+    let mut a = adapter(7000, false);
+    let mut pipeline = Pipeline::new(sensor, calendar, 1).unwrap();
+    let (o, _) = pipeline.advance_to(&mut a, 1_000_000, left, right, false).unwrap();
+    let o = o.unwrap();
+    let r = std::f64::consts::TAU * 200.0 * 0.001;
+    let ramp = 1.0 - (1.0 - (-r).exp()) / r;
+    assert_eq!(o.accel_ug[0], Quantizer::ACCEL_4G.quantize(ramp * 1_000_000.0 / STANDARD_GRAVITY_M_S2, Domain::Accel).unwrap());
+    assert_eq!(o.gyro_mdeg_s[1], Quantizer::GYRO_500_DPS.quantize(180_000.0 / std::f64::consts::PI, Domain::Gyro).unwrap());
 }

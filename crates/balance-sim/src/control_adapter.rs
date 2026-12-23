@@ -117,7 +117,8 @@ pub struct Adapter {
     delivery: BTreeMap<(u64, u64), Ticket>,
     waiting: VecDeque<Ticket>,
     pending: Option<Pending>,
-    transport: Option<(u64, VelocityCommand)>,
+    transport: BTreeMap<(u64, u64), VelocityCommand>,
+    last_applied: Option<u64>,
     last_acquisition: Option<u64>,
 }
 
@@ -162,7 +163,8 @@ impl Adapter {
             delivery: BTreeMap::new(),
             waiting: VecDeque::new(),
             pending: None,
-            transport: None,
+            transport: BTreeMap::new(),
+            last_applied: None,
             last_acquisition: None,
         })
     }
@@ -213,7 +215,7 @@ impl Adapter {
             self.now_ns / 1000,
         );
         if let Err(fault) = result {
-            self.fault = Some(Fault::Production(fault));
+            self.latch(Fault::Production(fault), &mut Vec::new());
         }
         result.map_err(Fault::Production)
     }
@@ -223,9 +225,7 @@ impl Adapter {
         let already = self.controller.is_armed();
         if let Err(error) = self.controller.arm(self.now_ns / 1000, authorization) {
             if self.controller.fault().is_some() {
-                self.fault = Some(Fault::Production(error));
-                self.demand = None;
-                self.transport = None;
+                self.latch(Fault::Production(error), &mut Vec::new());
             }
             return Err(Fault::Production(error));
         }
@@ -273,7 +273,7 @@ impl Adapter {
             .into_iter()
             .chain(self.delivery.first_key_value().map(|(key, _)| key.0))
             .chain(self.pending.as_ref().map(|p| p.finish_ns))
-            .chain(self.transport.map(|t| t.0))
+            .chain(self.transport.first_key_value().map(|(key, _)| key.0))
             .min())
     }
 
@@ -316,10 +316,11 @@ impl Adapter {
     }
 
     fn latch(&mut self, fault: Fault, events: &mut Vec<Event>) {
+        // Even a repeated inhibit must leave no authorized command.
+        self.demand = None;
+        self.transport.clear();
         if self.fault.is_none() {
             self.fault = Some(fault);
-            self.demand = None;
-            self.transport = None;
             events.push(Event::Inhibited(fault));
             for ticket in self.waiting.drain(..) {
                 events.push(Event::Suppressed(ticket.observation.acquisition_ns));
@@ -409,7 +410,14 @@ impl Adapter {
             Ok(EstimatedCycle::Command(command)) => {
                 self.anchor_us = Some(pending.acquisition_ns / 1000);
                 self.gyro_origin_us = pending.gyro_origin_us;
-                self.transport = Some((add(self.now_ns, pending.transport_ns)?, command));
+                if self.transport.len() >= QUEUE_LIMIT {
+                    self.latch(Fault::QueueBudget, events);
+                } else {
+                    self.transport.insert(
+                        (add(self.now_ns, pending.transport_ns)?, pending.acquisition_ns),
+                        command,
+                    );
+                }
             }
             Ok(_) => {}
         }
@@ -483,9 +491,20 @@ impl Adapter {
                 break;
             }
         }
-        if self.transport.is_some_and(|t| t.0 == at) {
-            let (_, command) = self.transport.take().expect("checked transport");
-            if self.fault.is_none() {
+        while self
+            .transport
+            .first_key_value()
+            .is_some_and(|(key, _)| key.0 == at)
+        {
+            let ((_, acquisition_ns), command) = self.transport.pop_first().expect("checked transport");
+            if self.fault.is_some() || self.last_applied.is_some_and(|t| t >= acquisition_ns) {
+                events.push(Event::Suppressed(acquisition_ns));
+            } else if at / 1000 - acquisition_ns / 1000 > self.max_age_us {
+                // A continually renewed estimator anchor cannot authorize a
+                // stale command from a much older acquisition.
+                self.latch(Fault::Watchdog, &mut events);
+            } else {
+                self.last_applied = Some(acquisition_ns);
                 self.demand = Some(command);
                 events.push(Event::Applied(command));
             }
@@ -503,7 +522,8 @@ impl Adapter {
         self.demand = None;
         self.anchor_us = None;
         self.gyro_origin_us = None;
-        self.transport = None;
+        self.transport.clear();
+        self.last_applied = None;
         Ok(())
     }
 
@@ -520,7 +540,8 @@ impl Adapter {
         self.gyro_origin_us = None;
         self.delivery.clear();
         self.waiting.clear();
-        self.transport = None;
+        self.transport.clear();
+        self.last_applied = None;
         self.last_acquisition = None;
         Ok(())
     }

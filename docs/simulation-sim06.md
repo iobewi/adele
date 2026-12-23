@@ -45,8 +45,15 @@ inclusive. A busy call may have already advanced the private production
 clock: its result and snapshot are suppressed until its virtual finish;
 inhibition is immediate and deferred production watchdog/disarm uses the
 completion clock, never an earlier one. Accepted output is only applied
-after transport. A newer accepted command supersedes an untransported older
-one. Explicit reset is refused while the production callback is in flight.
+after transport. SIM-06-R1 uses a bounded transport queue rather than a
+single overwrite slot. Commands mature in (delivery timestamp, acquisition
+timestamp) order, including equal-time completion/transport; an older command
+that arrives after a newer applied command is explicitly suppressed. A command
+whose acquisition age exceeds the configured watchdog age at transport
+completion latches Watchdog instead of applying stale demand. Queue exhaustion
+latches QueueBudget. All transport is canceled on inhibition, production
+fault, disarm or reset. Explicit reset is refused while the production
+callback is in flight.
 No asynchronous preemption or measured WCET is claimed.
 
 The caller is responsible for advancing physics to each event boundary,
@@ -62,3 +69,12 @@ discontinuities, and enqueues the observation before equal-time deliveries.
 It returns the actual acquisition for diagnostics, except for explicit
 missing acquisitions. Production adapter lifecycle and prior physical
 termination remain explicit. SIM-07 owns the full mechanical feedback loop.
+
+When coordinating with Pipeline, use Adapter::inhibit() at the current
+shared boundary, then Pipeline::advance_to for the next boundary (including
+equal-time events). Adapter::inhibit_at advances the adapter alone and is
+intended for standalone adapter tests or terminal use without further
+Pipeline advancement; it must not be used to advance a live Pipeline's
+adapter independently. Advance the physical/sensor timeline to the
+termination boundary with inhibition already asserted, never publish a
+command at that boundary after termination.
