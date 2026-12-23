@@ -328,9 +328,19 @@ fn invalid_inputs_and_extreme_values_are_typed_errors() {
 #[test]
 fn asymmetric_passive_pair_energy_work_and_yaw_oracle() {
     let mut left = parameters();
-    left.passive = Some(Passive { detent_nm: q(0.03), friction_nm: q(0.005), phase_rad: q(0.13), smoothing_rad_s: q(0.04) });
+    left.passive = Some(Passive {
+        detent_nm: q(0.03),
+        friction_nm: q(0.005),
+        phase_rad: q(0.13),
+        smoothing_rad_s: q(0.04),
+    });
     let mut right = parameters();
-    right.passive = Some(Passive { detent_nm: q(0.02), friction_nm: q(0.008), phase_rad: q(-0.37), smoothing_rad_s: q(0.07) });
+    right.passive = Some(Passive {
+        detent_nm: q(0.02),
+        friction_nm: q(0.008),
+        phase_rad: q(-0.37),
+        smoothing_rad_s: q(0.07),
+    });
     let left = Motor::new(left).unwrap();
     let right = Motor::new(right).unwrap();
     let model = Mechanics::new(f1()).unwrap();
@@ -339,62 +349,185 @@ fn asymmetric_passive_pair_energy_work_and_yaw_oracle() {
         let rate = sign * 0.023;
         let theta = 0.19;
         let omega = -0.07;
-        let state = State { position_m: 0.05 * (phi + theta), pitch_rad: theta, velocity_m_s: 0.05 * (rate + omega), pitch_rate_rad_s: omega };
-        let commands = [command(phi + 0.008, sign * 0.2), Command { enabled: false, position_rad: phi, rate_rad_s: 0.0 }];
-        let external = ExternalLoads { axle_force_n: 0.3, body_moment_nm: -0.04 };
-        let expected = [(0.03, 0.005, 0.13, 0.04), (0.02, 0.008, -0.37, 0.07)].map(|(td, tc, offset, smooth)| {
-            let phase = 200.0 * phi + offset;
-            (-td * phase.sin(), -tc * (rate / smooth).tanh(), td * (1.0 - phase.cos()) / 200.0)
-        });
+        let state = State {
+            position_m: 0.05 * (phi + theta),
+            pitch_rad: theta,
+            velocity_m_s: 0.05 * (rate + omega),
+            pitch_rate_rad_s: omega,
+        };
+        let commands = [
+            command(phi + 0.008, sign * 0.2),
+            Command {
+                enabled: false,
+                position_rad: phi,
+                rate_rad_s: 0.0,
+            },
+        ];
+        let external = ExternalLoads {
+            axle_force_n: 0.3,
+            body_moment_nm: -0.04,
+        };
+        let expected = [(0.03, 0.005, 0.13, 0.04), (0.02, 0.008, -0.37, 0.07)].map(
+            |(td, tc, offset, smooth)| {
+                let phase = 200.0 * phi + offset;
+                (
+                    -td * phase.sin(),
+                    -tc * (rate / smooth).tanh(),
+                    td * (1.0 - phase.cos()) / 200.0,
+                )
+            },
+        );
         let cap = 0.3 - 0.015 * 0.2;
         let em = (cap * (0.4_f64).sin() - 0.05 * (rate - sign * 0.2)).clamp(-cap, cap);
-        assert_eq!(evaluate_pair(&model, [&left, &right], state, commands, external, YawConstraint::None), Err(Error::UnequalWheelTorque));
-        let result = evaluate_pair(&model, [&left, &right], state, commands, external, YawConstraint::ExternalIdeal).unwrap();
+        assert_eq!(
+            evaluate_pair(
+                &model,
+                [&left, &right],
+                state,
+                commands,
+                external,
+                YawConstraint::None
+            ),
+            Err(Error::UnequalWheelTorque)
+        );
+        let result = evaluate_pair(
+            &model,
+            [&left, &right],
+            state,
+            commands,
+            external,
+            YawConstraint::ExternalIdeal,
+        )
+        .unwrap();
         for (i, wheel) in result.wheels.iter().enumerate() {
             let (detent, friction, energy) = expected[i];
             near(wheel.detent_nm, detent, 1e-12);
             near(wheel.friction_nm, friction, 1e-12);
             near(wheel.detent_energy_j, energy, 1e-12);
             near(wheel.friction_power_w, friction * rate, 1e-12);
-            near(wheel.transmitted_nm, detent + friction + if i == 0 { em } else { 0.0 }, 1e-12);
+            near(
+                wheel.transmitted_nm,
+                detent + friction + if i == 0 { em } else { 0.0 },
+                1e-12,
+            );
         }
         let torque = em + expected[0].0 + expected[0].1 + expected[1].0 + expected[1].1;
-        let direct = model.evaluate(state, Loads { motor_torque_nm: torque, axle_force_n: external.axle_force_n, body_moment_nm: external.body_moment_nm }).unwrap();
-        near(result.mechanics.axle_acceleration_m_s2, direct.axle_acceleration_m_s2, 1e-12);
-        near(result.mechanics.pitch_acceleration_rad_s2, direct.pitch_acceleration_rad_s2, 1e-12);
-        near(result.energy_j, direct.energy_j + expected[0].2 + expected[1].2, 1e-12);
-        near(result.power_w, (em + expected[0].1 + expected[1].1) * rate + external.axle_force_n * state.velocity_m_s + external.body_moment_nm * omega, 1e-12);
+        let direct = model
+            .evaluate(
+                state,
+                Loads {
+                    motor_torque_nm: torque,
+                    axle_force_n: external.axle_force_n,
+                    body_moment_nm: external.body_moment_nm,
+                },
+            )
+            .unwrap();
+        near(
+            result.mechanics.axle_acceleration_m_s2,
+            direct.axle_acceleration_m_s2,
+            1e-12,
+        );
+        near(
+            result.mechanics.pitch_acceleration_rad_s2,
+            direct.pitch_acceleration_rad_s2,
+            1e-12,
+        );
+        near(
+            result.energy_j,
+            direct.energy_j + expected[0].2 + expected[1].2,
+            1e-12,
+        );
+        near(
+            result.power_w,
+            (em + expected[0].1 + expected[1].1) * rate
+                + external.axle_force_n * state.velocity_m_s
+                + external.body_moment_nm * omega,
+            1e-12,
+        );
     }
 }
 
 #[test]
 fn motor_disabled_rate_and_separate_numerical_refusals() {
     let motor = Motor::new(parameters()).unwrap();
-    assert_eq!(motor.evaluate(Command { enabled: false, position_rad: 0.0, rate_rad_s: 1.0 }, 0.0, 0.0), Err(Error::InvalidCommand));
-    assert_eq!(motor.synchronized_phase(f64::INFINITY), Err(Error::InvalidCommand));
+    assert_eq!(
+        motor.evaluate(
+            Command {
+                enabled: false,
+                position_rad: 0.0,
+                rate_rad_s: 1.0
+            },
+            0.0,
+            0.0
+        ),
+        Err(Error::InvalidCommand)
+    );
+    assert_eq!(
+        motor.synchronized_phase(f64::INFINITY),
+        Err(Error::InvalidCommand)
+    );
     let mut pulse = motor.synchronized_phase(1e20).unwrap();
     let prior = pulse;
     assert_eq!(pulse.step(1, true, 1.0), Err(Error::InvalidCommand));
     assert_eq!(pulse, prior);
     let mut pulse = motor.synchronized_phase(0.0).unwrap();
-    assert_eq!(pulse.step(1, true, f64::INFINITY), Err(Error::InvalidCommand));
+    assert_eq!(
+        pulse.step(1, true, f64::INFINITY),
+        Err(Error::InvalidCommand)
+    );
     assert_eq!(pulse.step(0, true, 1.0), Err(Error::InvalidCommand));
+    assert_eq!(pulse.step(2, true, 1.0), Err(Error::InvalidCommand));
     assert_eq!(pulse.count(), 0);
-    assert_eq!(motor.evaluate(command(0.0, f64::MAX), 0.0, 0.0), Err(Error::NonfiniteCalculation));
+    assert_eq!(
+        motor.evaluate(command(0.0, f64::MAX), 0.0, 0.0),
+        Err(Error::NonfiniteCalculation)
+    );
     let mut p = parameters();
     p.field_damping_nm_s_rad = q(f64::MAX);
     let huge = Motor::new(p).unwrap();
-    assert_eq!(huge.evaluate(command(0.0, 2.0), 0.0, 0.0), Err(Error::NonfiniteCalculation));
+    assert_eq!(
+        huge.evaluate(command(0.0, 2.0), 0.0, 0.0),
+        Err(Error::NonfiniteCalculation)
+    );
     let mut p = parameters();
-    p.passive = Some(Passive { detent_nm: q(0.03), friction_nm: q(f64::MAX), phase_rad: q(0.0), smoothing_rad_s: q(0.01) });
+    p.passive = Some(Passive {
+        detent_nm: q(0.03),
+        friction_nm: q(f64::MAX),
+        phase_rad: q(0.0),
+        smoothing_rad_s: q(0.01),
+    });
     let huge = Motor::new(p).unwrap();
-    assert_eq!(huge.evaluate(Command { enabled: false, position_rad: 1e307, rate_rad_s: 0.0 }, 1e307, 0.0), Err(Error::NonfiniteCalculation));
-    assert_eq!(huge.evaluate(Command::default(), 0.0, 2.0), Err(Error::NonfiniteCalculation));
+    assert_eq!(
+        huge.evaluate(
+            Command {
+                enabled: false,
+                position_rad: 1e307,
+                rate_rad_s: 0.0
+            },
+            1e307,
+            0.0
+        ),
+        Err(Error::NonfiniteCalculation)
+    );
+    assert_eq!(
+        huge.evaluate(Command::default(), 0.0, 2.0),
+        Err(Error::NonfiniteCalculation)
+    );
     let mut p = parameters();
     p.electrical.mode = " ".to_owned();
     assert!(Motor::new(p).is_err());
     let mut p = parameters();
     p.electrical.voltage_v = q(0.0);
     assert!(Motor::new(p).is_err());
-    assert!(TorqueCurve::new(vec![Knot { speed_rad_s: q(0.0), torque_nm: q(f64::NAN) }, Knot { speed_rad_s: q(1.0), torque_nm: q(0.1) }]).is_err());
+    assert!(TorqueCurve::new(vec![
+        Knot {
+            speed_rad_s: q(0.0),
+            torque_nm: q(f64::NAN)
+        },
+        Knot {
+            speed_rad_s: q(1.0),
+            torque_nm: q(0.1)
+        }
+    ])
+    .is_err());
 }

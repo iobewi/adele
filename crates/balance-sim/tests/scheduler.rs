@@ -258,7 +258,7 @@ fn gyro_episode_is_absolute_and_expires_at_equality() {
     run(&mut scheduler, 499_999_999);
     assert_eq!(scheduler.fault(), None);
     assert_eq!(scheduler.next_event_ns().unwrap(), Some(500_000_000));
-    run(&mut scheduler, 500_000_000);
+    scheduler.advance_to(500_000_000).unwrap();
     assert_eq!(scheduler.fault(), Some(Fault::GyroOnlyTimeout));
 }
 

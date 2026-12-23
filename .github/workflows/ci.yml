@@ -26,6 +26,7 @@ jobs:
       - run: cargo test --workspace
       - run: cargo test -p balance-sim --test mechanics -- --nocapture
       - run: python3 scripts/sim03-mutations.py
+      - run: python3 scripts/sim04-mutations.py
       - run: cargo test -p pid-core --test observability -- --nocapture
       - run: cargo test --release --workspace
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps

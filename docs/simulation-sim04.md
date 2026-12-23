@@ -136,10 +136,34 @@ identification or hardware operation is included.
   drive. The real production callback remains deferred to SIM-06; this
   timing fixture cannot qualify the production wrapper by itself.
 
+## SIM-04e — numerical and mutation consolidation
+
+- Separate F1/F2 energy, momentum, signed contact, exact normal/adhesion/
+  clearance/guard equality and numeric residual/overflow tests; asymmetric
+  motor pair including distinct passive detent phase/smoothing, external
+  loads, yaw constraint, work and stored energy.
+- F5a/F5b and guard-only reference event roots by independent Cash-Karp
+  integration with analytic contact indicators, both release signs. The
+  separate hanging-pendulum oracle is scalar contact-free velocity-Verlet,
+  compared with the explicitly anchored geometry-probe fixture (not a
+  physical below-ground trajectory). Duration 60 s and drift gate 1e-6 J.
+- F6 nonsmooth phase/speed cases at several initial axle speeds, step-size
+  and independent reference comparisons; a sampled electrical excursion
+  above pi/8 in a trial triggers subdivision, or explicit UnresolvedEvent
+  at the minimum tick. This is a conservative numerical guard, not a proof
+  against every possible unsampled crossing-and-return.
+- New disposable mutation campaign: 18 O-4 family representatives
+  reconstructed from the independent report, 21 m-1 representatives and
+  temporal counterexamples. Exact Claude archive patches were not available
+  here; the reconstructed campaign is not evidence that every independent
+  patch identity has been replayed. Keep both equivalent O-4 cases and the
+  five R1 equivalent well variants documented in the independent reports.
+  A compiler failure never counts as a behavioral kill.
+
 ## Remaining before SIM-04 qualification
 
-- Complete and independently demonstrate M3/M5 event roots, N1 nonsmooth
-  accuracy and stiffness/high-rate stress, N2 separate hanging pendulum,
+- Independently demonstrate the M3/M5 event roots, N1 nonsmooth accuracy,
+  remaining stiffness/high-rate stress and N2 separate hanging pendulum,
   full independent constraint qualification and feasibility event roots,
   full dynamic A2 and independent slew-rate qualification, timed warning
   transitions and exact persistence event emission, complete independent
@@ -147,9 +171,10 @@ identification or hardware operation is included.
   No controller adapter or IMU model is implemented.
 - Explicit numerical event safety for crossing-and-return, including
   stage-bound uncertainty rejection beyond the initial stage checks.
-- O-4: remaining 16 mechanical mutations; m-1: remaining complementary
-  motor mutation coverage; recover exact independent mutation scripts and
-  demonstrate closure. m-6 adds the exact numerical boundary test.
+- O-4 and m-1: replay the exact independent mutation scripts (not merely
+  the reconstructed families), verify all survivors are detected and
+  independently close the observations. m-6 adds the exact numerical
+  boundary test.
 - m-2: large unwrapped phase origins may incur floating rounding before an
   individual STEP becomes unrepresentable; the contract's accuracy is for
   its tested displacement/origin fixtures, not arbitrary enormous origins.

@@ -280,12 +280,18 @@ fn excessive_phase_excursion(start: Point, trial: &Trial) -> bool {
     let Some(initial) = start.motors else {
         return false;
     };
-    trial.stages.iter().chain(std::iter::once(&trial.end)).any(|p| {
-        p.motors.is_some_and(|samples| samples.iter().zip(initial).any(|(sample, origin)| {
-            (sample.phase.error_electrical_rad - origin.phase.error_electrical_rad).abs()
-                > std::f64::consts::PI / 8.0
-        }))
-    })
+    trial
+        .stages
+        .iter()
+        .chain(std::iter::once(&trial.end))
+        .any(|p| {
+            p.motors.is_some_and(|samples| {
+                samples.iter().zip(initial).any(|(sample, origin)| {
+                    (sample.phase.error_electrical_rad - origin.phase.error_electrical_rad).abs()
+                        > std::f64::consts::PI / 8.0
+                })
+            })
+        })
 }
 
 /// Compare stage classifications; subdivide a trial before accepting it.
