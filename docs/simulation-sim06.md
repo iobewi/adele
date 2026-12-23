@@ -54,3 +54,11 @@ applying previous inputs and physical termination first, and delivering the
 right-continuous sensor state. The scripted SIM-04 scheduler remains a
 timing fixture. Actual gain search, full plant closed-loop scenarios, and
 C2/C3 acceptance are SIM-07, not part of this adapter.
+
+The observation_pipeline coordinator supplies the minimum of the noise,
+acquisition and adapter calendars to the physical driver. It advances the
+clocked sensor on left-limit forcing, applies the right-limit truth at
+discontinuities, and enqueues the observation before equal-time deliveries.
+It returns the actual acquisition for diagnostics, except for explicit
+missing acquisitions. Production adapter lifecycle and prior physical
+termination remain explicit. SIM-07 owns the full mechanical feedback loop.

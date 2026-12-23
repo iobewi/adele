@@ -14,6 +14,7 @@ pub mod drive;
 pub mod integrator;
 pub mod mechanics;
 pub mod motor;
+pub mod observation_pipeline;
 pub mod scheduler;
 pub mod sensor;
 pub mod sensor_clock;

@@ -80,6 +80,7 @@ impl std::error::Error for Fault {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
+    Acquired(u64),
     Missing(u64),
     Delivered(u64),
     Entry(u64),
@@ -406,13 +407,44 @@ impl Adapter {
     /// Move to the next event or an earlier physical boundary. A synchronous
     /// production call is not reentered during its virtual execution.
     pub fn advance_to(&mut self, at: u64) -> Result<Vec<Event>, Fault> {
+        self.advance_boundary(at, None)
+    }
+
+    /// The physical scheduler calls this after advancing with previous
+    /// inputs and applying any right-continuous disturbance. Acquisition
+    /// precedes delivery at the same tick; watchdog expiry precedes both.
+    pub fn advance_boundary(
+        &mut self,
+        at: u64,
+        acquisition: Option<(Observation, Latency, bool)>,
+    ) -> Result<Vec<Event>, Fault> {
         if at < self.now_ns || self.next_event_ns()?.is_some_and(|t| t < at) {
             return Err(Fault::Time);
+        }
+        if let Some((observation, latency, _)) = acquisition {
+            if observation.acquisition_ns != at
+                || self.last_acquisition.is_some_and(|t| t >= at)
+            {
+                return Err(Fault::Time);
+            }
+            if latency.projection_ns > latency.completion_ns {
+                return Err(Fault::InvalidLatency);
+            }
+            if self.delivery.len() + self.waiting.len() >= QUEUE_LIMIT {
+                return Err(Fault::QueueBudget);
+            }
+            add(add(add(at, latency.delivery_ns)?, latency.completion_ns)?, latency.transport_ns)?;
         }
         self.now_ns = at;
         let mut events = Vec::new();
         if self.watchdog_deadline_ns()?.is_some_and(|t| t <= at) {
             self.latch(Fault::Watchdog, &mut events);
+        }
+        if let Some((observation, latency, missing)) = acquisition {
+            events.push(Event::Acquired(at));
+            if let Some(event) = self.acquire(observation, latency, missing)? {
+                events.push(event);
+            }
         }
         while self
             .delivery

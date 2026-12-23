@@ -227,3 +227,36 @@ fn t1_late_transport_and_rejected_interval() {
     assert_eq!(a.demand(), None);
     assert_eq!(a.fault(), None);
 }
+
+#[test]
+fn t1_actual_sensor_pipeline_and_equal_time_order() {
+    use balance_sim::observation_pipeline::Pipeline;
+    use balance_sim::sensor::{Config as SensorConfig, Ideal, STANDARD_GRAVITY_M_S2};
+    use balance_sim::sensor_clock::ClockedSensor;
+
+    let (mut a, index) = ready(416, 7000);
+    let ideal = Ideal {
+        accel_m_s2: [0.0, 0.0, STANDARD_GRAVITY_M_S2],
+        gyro_rad_s: [0.0; 3],
+    };
+    let mut schedule = schedule(416);
+    schedule.latency.delivery_ns = 0;
+    let sensor = ClockedSensor::new(SensorConfig::nominal(13), a.time_ns(), 1000, ideal).unwrap();
+    let mut pipeline = Pipeline::new(sensor, schedule, index).unwrap();
+    let acquisition = schedule.at(index).unwrap().0;
+    let mut events = Vec::new();
+    let mut actual = None;
+    while pipeline.next_event_ns(&a).unwrap() <= acquisition + 109_000 + 541_000 {
+        let t = pipeline.next_event_ns(&a).unwrap();
+        let (observation, log) = pipeline.advance_to(&mut a, t, ideal, ideal, false).unwrap();
+        if observation.is_some() {
+            actual = observation;
+        }
+        events.extend(log);
+    }
+    assert_eq!(actual.unwrap().acquisition_ns, acquisition);
+    let acquired = events.iter().position(|v| *v == Event::Acquired(acquisition)).unwrap();
+    let delivered = events.iter().position(|v| *v == Event::Delivered(acquisition)).unwrap();
+    assert!(acquired < delivered);
+    assert!(events.contains(&Event::Applied(VelocityCommand::ZERO)));
+}
