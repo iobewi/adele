@@ -615,13 +615,14 @@ fn r2_m18_simultaneous_transport_keeps_both_commands_in_order() {
     assert_ne!(command, VelocityCommand::ZERO);
     assert_eq!(a.demand(), None);
     assert_eq!(
-        advance(&mut a, arrival),
+        a.advance_to(arrival).unwrap(),
         vec![
             Event::Applied(VelocityCommand::ZERO),
             Event::Applied(command)
         ]
     );
     assert_eq!(a.demand(), Some(command));
+    assert_ne!(a.next_event_ns().unwrap(), Some(arrival));
 }
 
 #[test]
