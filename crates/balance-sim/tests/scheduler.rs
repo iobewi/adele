@@ -74,6 +74,37 @@ fn t1_rational_periods_serial_and_causal_at_three_frequencies() {
 }
 
 #[test]
+fn fault_records_each_waiting_observation_discarded() {
+    let mut scheduler = Scheduler::armed(0, 0, Timing::default(), 16).unwrap();
+    scheduler
+        .schedule_observation(1_000_000, accepted(1))
+        .unwrap();
+    // Both deliveries occur while the first serial observation is active.
+    for acquired in [1_010_000, 1_020_000] {
+        scheduler
+            .schedule_observation(acquired, accepted(2))
+            .unwrap();
+    }
+    scheduler.schedule_inhibit(1_030_000).unwrap();
+    let log = run(&mut scheduler, 1_200_000);
+    assert_eq!(scheduler.fault(), Some(Fault::ExternalInhibit));
+    let discarded: Vec<_> = log
+        .iter()
+        .filter_map(|event| match event.kind {
+            Kind::SuppressedObservation { acquisition_ns } => {
+                Some((event.time_ns, acquisition_ns))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        discarded,
+        vec![(1_030_000, 1_010_000), (1_030_000, 1_020_000)]
+    );
+    assert_eq!(scheduler.demand(), None);
+}
+
+#[test]
 fn deadline_inclusive_and_one_microsecond_late_at_both_stages() {
     for (projection, completion, expected) in [
         (250, 250, None),

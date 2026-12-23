@@ -110,6 +110,10 @@ pub enum Kind {
         rate_steps_s: i32,
     },
     Suppressed,
+    /// Delivered observation discarded before entering the serial pipeline.
+    SuppressedObservation {
+        acquisition_ns: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -362,8 +366,15 @@ impl Scheduler {
         if self.gate.fault.is_none() {
             self.gate.fault = Some(fault);
             self.gate.demand = None;
-            self.waiting.clear();
             self.log(events, Kind::Inhibited(fault));
+            while let Some(ticket) = self.waiting.pop_front() {
+                self.log(
+                    events,
+                    Kind::SuppressedObservation {
+                        acquisition_ns: ticket.acquired,
+                    },
+                );
+            }
         }
     }
 
