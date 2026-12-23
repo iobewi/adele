@@ -14,6 +14,8 @@ License: **MIT**. See [LICENSE](LICENSE).
 - `pid-core`: reusable, integer-only [P, PI, PD and PID regulator](crates/pid-core/README.md).
 - `balance-control`: robot-level orchestration, sample validation, fault handling and bounded wheel-speed demands, using `pid-core`; `EstimatedBalanceController` integrates the estimator with PD/PID and timing supervision.
 
+- `balance-sim`: [host-only scientific simulation](crates/balance-sim/README.md), currently the algebraic planar mechanical model (SIM-02).
+
 The planned neural adaptation will propose PID gains, not directly drive the motors. The regulator supports transactional changes, but the neural supervisor is not implemented.
 
 See [architecture](docs/architecture.md), [PID design](docs/pid-design.md), [attitude design](docs/attitude-design.md), [ESP32-S3 integration](integration/esp32-s3/README.md) and the [attitude qualification summary](docs/attitude-qualification.md).

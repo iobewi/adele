@@ -24,13 +24,14 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - run: cargo test -p balance-sim --test mechanics -- --nocapture
       - run: cargo test -p pid-core --test observability -- --nocapture
       - run: cargo test --release --workspace
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-      - run: cargo check --workspace --target riscv32imafc-unknown-none-elf
-      - run: cargo check --release --workspace --target riscv32imafc-unknown-none-elf
-      - run: cargo build --workspace --target riscv32imafc-unknown-none-elf
-      - run: cargo build --release --workspace --target riscv32imafc-unknown-none-elf
+      - run: cargo check -p pid-core -p attitude-estimator -p balance-control --target riscv32imafc-unknown-none-elf
+      - run: cargo check --release -p pid-core -p attitude-estimator -p balance-control --target riscv32imafc-unknown-none-elf
+      - run: cargo build -p pid-core -p attitude-estimator -p balance-control --target riscv32imafc-unknown-none-elf
+      - run: cargo build --release -p pid-core -p attitude-estimator -p balance-control --target riscv32imafc-unknown-none-elf
 
   xtensa:
     runs-on: ubuntu-24.04
@@ -39,5 +40,5 @@ jobs:
         with:
           persist-credentials: false
       - run: bash scripts/install-xtensa.sh "$RUNNER_TEMP/adele-esp"
-      - run: cargo +esp build --workspace --target xtensa-esp32s3-none-elf -Zbuild-std=core
-      - run: cargo +esp build --release --workspace --target xtensa-esp32s3-none-elf -Zbuild-std=core
+      - run: cargo +esp build -p pid-core -p attitude-estimator -p balance-control --target xtensa-esp32s3-none-elf -Zbuild-std=core
+      - run: cargo +esp build --release -p pid-core -p attitude-estimator -p balance-control --target xtensa-esp32s3-none-elf -Zbuild-std=core
