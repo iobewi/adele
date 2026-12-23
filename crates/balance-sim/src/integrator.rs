@@ -8,14 +8,14 @@ use crate::mechanics::{self, Contact, ContactStatus, Evaluation, Loads, Mechanic
 use crate::motor::{self, Command, ExternalLoads, Motor, YawConstraint};
 
 const SECOND_NS: f64 = 1_000_000_000.0;
-// Passive detent and smoothed Coulomb friction can vary substantially inside
-// a coarse step even when the electrical phase stays in one region.
-const PASSIVE_MAX_STEP_NS: u32 = 100_000;
+// Ground rolling resistance and motor dynamics can change the contact
+// margins inside a coarse step, even without a passive motor model.
+const STEPPER_MAX_STEP_NS: u32 = 100_000;
 
 /// Integration limits. One nanosecond is the event bracket resolution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Requested upper bound. Passive stepper dynamics use at most 100 us
+    /// Requested upper bound. All free stepper dynamics use at most 100 us
     /// internally, and event/error controls can subdivide further.
     pub max_step_ns: u32,
     pub max_trials: u32,
@@ -528,16 +528,10 @@ fn advance_with<'a>(
     }
     let initial_plant = plant_at(0.0);
     // Retain the requested coarse step for smooth mechanical convergence
-    // tests. Restrict only free stepper trajectories with passive dynamics;
-    // all actual RK4 trials still count against the caller's budget.
+    // tests. Restrict all free stepper trajectories, including F2 rolling
+    // resistance without passive motors. Every RK4 trial uses the budget.
     let max_step_ns = match initial_plant {
-        Plant::Steppers { motors, .. }
-            if motors
-                .iter()
-                .any(|motor| motor.parameters().passive.is_some()) =>
-        {
-            limits.max_step_ns.min(PASSIVE_MAX_STEP_NS)
-        }
+        Plant::Steppers { .. } => limits.max_step_ns.min(STEPPER_MAX_STEP_NS),
         _ => limits.max_step_ns,
     };
     let initial_sample = initial_plant.evaluate(initial)?;
@@ -765,6 +759,21 @@ mod contact_probe_tests {
             let a = point(&model, sign * 0.098);
             let b = point(&model, sign * 0.0999);
             let c = point(&model, sign * 0.098);
+            assert!([a, b, c].into_iter().all(supported));
+            assert!(possible_contact_return(a, b, c, c));
+        }
+    }
+
+    #[test]
+    fn nearby_exterior_minimum_requires_subdivision() {
+        let model = model();
+        // The fitted guard minimum is just outside the sampled interval.
+        // All three states are supported; the positive minimum is small
+        // enough that a nonquadratic excursion cannot be excluded.
+        for sign in [-1.0, 1.0] {
+            let a = point(&model, sign * 0.0948);
+            let b = point(&model, sign * 0.0983);
+            let c = point(&model, sign * 0.0998);
             assert!([a, b, c].into_iter().all(supported));
             assert!(possible_contact_return(a, b, c, c));
         }

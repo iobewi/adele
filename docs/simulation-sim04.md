@@ -285,3 +285,24 @@ tests cover the six non-equivalent m-10 mutations and the passive
 subdivision budget. Requalification is limited to Q01/Q05/Q06, targeted
 mutations, and exact-candidate CI; earlier verdicts remain subject to the
 differential integrity check.
+
+## SIM-04-R3 — extend the free stepper substep cap
+
+The independent R2 replay found zero missed events across the original
+220172 grazing cases. It identified a separate failure for F2 + F6 without
+a passive model when the requested maximum reached 1 ms or more. R3 applies
+the same internally enforced 100 us maximum to every free stepper segment,
+regardless of the presence of passive torque. The public 2 ms limit,
+mechanics-only steps, tolerances, equations and budget accounting remain
+unchanged. The exact F2/F6 reproduction and independent root are permanent
+regressions. A coarse request now has the same cost as a 100 us request for
+free stepper dynamics; the independent R2 sample reported about 50% more
+trials than uncapped 2 ms for this configuration, not a wall-clock benchmark.
+
+The R2 independent review considers m-10 closed. The separate observation
+m-11 remains open: brief ideal-mode torque infeasibility may be missed or
+bracketed late, including at the default step with synthetic passive torque.
+R3 does not modify ideal-mode constraint handling. Do not rely on that
+combination for transient feasibility qualification until m-11 is addressed.
+This is a documented limitation, not a waiver of the frozen contract or a
+claim of universal event detection. No SIM-05 work is authorized by R3.

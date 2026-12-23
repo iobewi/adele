@@ -2093,3 +2093,56 @@ fn r2_jam_monitor_rejects_gaps_and_rolls_back_on_error() {
     ));
     assert_eq!(monitor, before);
 }
+
+#[test]
+fn m5_r3_f2_f6_without_passive_detects_grazing_at_every_requested_step() {
+    // Exact R2 independent archive reproduction. DOP853 oracle in
+    // scripts/sim04-r2-oracle.py confirms the first unsupported tick.
+    let mut params = f2();
+    params.static_friction = q(0.336688523307714);
+    let model = Mechanics::new(params).unwrap();
+    let motor = motor();
+    assert!(motor.parameters().passive.is_none());
+    let plant = Plant::Steppers {
+        model: &model,
+        motors: [&motor; 2],
+        commands: [Command {
+            enabled: true,
+            position_rad: 0.00738313364145235,
+            rate_rad_s: 0.0,
+        }; 2],
+        loads: ExternalLoads::default(),
+        yaw: YawConstraint::None,
+    };
+    let initial = State {
+        position_m: -0.00011371849565336332,
+        pitch_rad: 0.004510854442045919,
+        velocity_m_s: -0.012129208596989625,
+        pitch_rate_rad_s: 2.369804043968621,
+    };
+    let run = |h| advance(plant, initial, 0, 2_241_000, limits(h)).unwrap();
+    let default = run(100_000);
+    for h in [
+        2_000_000, 1_500_000, 1_000_000, 500_000, 200_000, 100_000, 10_000, 1_000,
+    ] {
+        let result = run(h);
+        let stop = result
+            .termination
+            .unwrap_or_else(|| panic!("F2/F6 h={h}: missed grazing event"));
+        assert!(stop.contact.status.exceeds_adhesion);
+        assert!(result.sample.mechanics.contact.status.is_supported());
+        assert_eq!(stop.first_unsupported_ns, result.time_ns + 1);
+        assert!(stop.first_unsupported_ns.abs_diff(1_175_391) <= 1_000);
+        assert!(stop.contact.tangential_n.abs() - stop.contact.adhesion_limit_n <= 1e-4);
+        if h >= 100_000 {
+            assert_eq!(result.state, default.state);
+            assert_eq!(result.trials, default.trials);
+            assert_eq!(result.accepted_steps, default.accepted_steps);
+            assert_eq!(result.termination, default.termination);
+        }
+        println!(
+            "M5 R3 F2/F6 h={h}: root={} ns, trials={}",
+            stop.first_unsupported_ns, result.trials
+        );
+    }
+}

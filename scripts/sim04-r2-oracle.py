@@ -24,7 +24,7 @@ CASES = [
 ]
 
 
-def dynamics(y, offset, command):
+def dynamics(y, offset, command, passive=True):
     x, theta, velocity, omega = y
     rotor, rate = x / 0.05 - theta, velocity / 0.05 - omega
     speed = abs(rate)
@@ -32,7 +32,9 @@ def dynamics(y, offset, command):
                 else max(0.0, 0.0075 * (30.0 - speed)))
     electromagnetic = min(capacity, max(-capacity,
                                          capacity * sin(50 * (command - rotor)) - 0.05 * rate))
-    torque = 2 * (electromagnetic - 0.03 * sin(200 * rotor) - 0.005 * tanh(rate / 0.01))
+    torque = 2 * electromagnetic
+    if passive:
+        torque -= 2 * (0.03 * sin(200 * rotor) + 0.005 * tanh(rate / 0.01))
     px = offset * cos(theta) + 0.15 * sin(theta)
     pz = 0.15 * cos(theta) - offset * sin(theta)
     force = 0.0
@@ -51,15 +53,15 @@ def dynamics(y, offset, command):
     return [velocity, omega, ax, alpha], horizontal, normal
 
 
-def root(case, h):
+def root(case, h, passive=True):
     name, f2, mu, initial, command, end = case
     offset = 0.02 if f2 else 0.0
 
     def rhs(_t, y):
-        return dynamics(y, offset, command)[0]
+        return dynamics(y, offset, command, passive)[0]
 
     def contact(_t, y):
-        _, horizontal, normal = dynamics(y, offset, command)
+        _, horizontal, normal = dynamics(y, offset, command, passive)
         return mu * normal - abs(horizontal)
 
     contact.direction = -1
@@ -76,3 +78,11 @@ if __name__ == "__main__":
         roots = [root(case, h) for h in (0.5e-6, 0.25e-6)]
         assert abs(roots[0] - roots[1]) < 0.1, (case[0], roots)
         print(f"{case[0]} roots={roots} ns, first unsupported tick={ceil(roots[1])}")
+    # Exact F2 + F6 without passive motor from SIM-04-R2 repro/main.rs.
+    case = ("F2/F6", True, 0.336688523307714,
+            [-0.00011371849565336332, 0.004510854442045919,
+             -0.012129208596989625, 2.369804043968621],
+            0.00738313364145235, 2_241_000)
+    roots = [root(case, h, passive=False) for h in (0.5e-6, 0.25e-6)]
+    assert abs(roots[0] - roots[1]) < 0.1, (case[0], roots)
+    print(f"{case[0]} roots={roots} ns, first unsupported tick={ceil(roots[1])}")

@@ -118,7 +118,10 @@ temporal("m10: half-step stages ignored", "integrator", "    probe_changed\n    
 temporal("m10: angular margin ignored", "integrator", "guard.value - state.pitch_rad.abs()", "{ let _ = state; guard.value }", "lib", "angular_margin_and_curvature_allowance")
 temporal("m10: jam monitor mutated on error", "integrator", "    let mut next = *monitor;\n    let result = advance_with(", "    let mut next = *monitor; monitor.observe(start_ns, command.rate_rad_s, 0.0).map_err(Error::Clock)?;\n    let result = advance_with(", "mechanics", "time_cases::r2_jam_monitor_rejects")
 temporal("m10: gap accepted", "integrator", "if monitor.time_ns() != start_ns {", "if monitor.time_ns() > start_ns {", "mechanics", "time_cases::r2_jam_monitor_rejects")
-temporal("R2: passive internal step cap removed", "integrator", "limits.max_step_ns.min(PASSIVE_MAX_STEP_NS)", "limits.max_step_ns", "mechanics", "time_cases::m5_r2_passive_step_limit")
+temporal("R2: passive internal step cap removed", "integrator", "limits.max_step_ns.min(STEPPER_MAX_STEP_NS)", "limits.max_step_ns", "mechanics", "time_cases::m5_r2_passive_step_limit")
+
+temporal("R3: no cap without passive motor", "integrator", "Plant::Steppers { .. } => limits.max_step_ns.min(STEPPER_MAX_STEP_NS),", "Plant::Steppers { motors, .. } if motors.iter().any(|motor| motor.parameters().passive.is_some()) => limits.max_step_ns.min(STEPPER_MAX_STEP_NS),", "mechanics", "time_cases::m5_r3_f2_f6_without_passive")
+temporal("R3: exterior minimum ignored", "integrator", "slope.abs() < 3.0 * curvature", "slope.abs() < 2.0 * curvature", "lib", "nearby_exterior_minimum_requires_subdivision")
 
 def test_args(target, filt):
     selection = ["--lib"] if target == "lib" else ["--test", target]
