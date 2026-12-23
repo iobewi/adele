@@ -744,6 +744,115 @@ fn slewed_drive_executes_final_edge_at_zero_rate_unless_inhibited() {
 }
 
 #[test]
+fn drive_observes_each_step_at_its_timestamp_and_initializes_relative_phase() {
+    use balance_sim::drive::Drive;
+    let model = Mechanics::new(f1()).unwrap();
+    let mut params = motor().parameters().clone();
+    let zero = TorqueCurve::new(vec![
+        Knot {
+            speed_rad_s: q(0.0),
+            torque_nm: q(0.0),
+        },
+        Knot {
+            speed_rad_s: q(30.0),
+            torque_nm: q(0.0),
+        },
+    ])
+    .unwrap();
+    params.rotor_curve = zero.clone();
+    params.command_curve = zero;
+    let motor = Motor::new(params).unwrap();
+    let no = ExternalLoads::default();
+    let limits = Limits::default();
+    let displaced = State {
+        position_m: 0.1,
+        pitch_rad: 0.02,
+        ..State::default()
+    };
+    let mut drive = Drive::synchronized(&model, &motor, displaced, 0, 15_000).unwrap();
+    let at = drive.advance_to(&model, &motor, 0, no, limits).unwrap();
+    assert_eq!(at.sample.motors.unwrap()[0].phase.error_electrical_rad, 0.0);
+    for sign in [-1, 1] {
+        let mut drive = Drive::synchronized(&model, &motor, State::default(), 0, 15_000).unwrap();
+        drive.authorize(true, sign * 1000).unwrap();
+        for n in 1..=34 {
+            let result = drive
+                .advance_to(&model, &motor, n * 1_000_000, no, limits)
+                .unwrap();
+            assert_eq!(result.step_edges, 1);
+            let well = result.sample.motors.unwrap()[0].phase.well as i64;
+            let expected = if well >= 0 {
+                [well.unsigned_abs(), 0]
+            } else {
+                [0, well.unsigned_abs()]
+            };
+            assert_eq!(drive.synchronism().crossings(), expected);
+        }
+    }
+}
+
+#[test]
+fn drive_latches_transient_internal_warning_even_when_cleared_at_horizon() {
+    use balance_sim::drive::Drive;
+    let mut params = f1();
+    params.static_friction = q(1e6);
+    let model = Mechanics::new(params).unwrap();
+    let motor = motor();
+    // Independent DOP853: warning from about 9.92 to 35.18 ms;
+    // maximum electrical phase magnitude 2.229 rad, no well crossing.
+    let initial = State {
+        pitch_rad: -0.02690777444217568,
+        velocity_m_s: -0.10585575322012783,
+        pitch_rate_rad_s: 1.923867765287273,
+        ..State::default()
+    };
+    let mut drive = Drive::synchronized(&model, &motor, initial, 0, 15_000).unwrap();
+    drive.authorize(true, 0).unwrap();
+    let result = drive
+        .advance_to(
+            &model,
+            &motor,
+            40_000_000,
+            ExternalLoads::default(),
+            Limits::default(),
+        )
+        .unwrap();
+    assert!(result.termination.is_none());
+    assert!(!result.sample.motors.unwrap()[0].phase.warning);
+    assert!(!drive.synchronism().slipped());
+    assert!(drive.synchronism().persistent_loss());
+}
+
+#[test]
+fn driver_inhibit_does_not_evaluate_an_intermediate_energized_hold() {
+    use balance_sim::drive::Drive;
+    let mut params = f1();
+    params.static_friction = q(0.05);
+    let model = Mechanics::new(params).unwrap();
+    let motor = motor();
+    let initial = State {
+        velocity_m_s: 0.1,
+        ..State::default()
+    };
+    let mut drive = Drive::synchronized(&model, &motor, initial, 0, 15_000).unwrap();
+    // Field speed matches relative rotor speed (about 2 rad/s). Inhibiting
+    // must not briefly apply energized zero-rate damping at the boundary.
+    drive.authorize(true, 1019).unwrap();
+    let result = drive
+        .advance_to_inhibit(
+            &model,
+            &motor,
+            1,
+            ExternalLoads::default(),
+            Limits::default(),
+        )
+        .unwrap();
+    assert!(result.termination.is_none());
+    assert_eq!(result.sample.motors.unwrap()[0].available_nm, 0.0);
+    assert_eq!(drive.rate_steps_s(), 0.0);
+}
+
+#[test]
 fn drive_tracks_internal_well_crossings_work_and_contact_latch() {
     use balance_sim::drive::Drive;
     let mut params = f1();
@@ -1071,6 +1180,76 @@ fn ideal_speed_constraint_matches_reduced_equation_and_ramp() {
 }
 
 #[test]
+fn ideal_motor_accounts_for_passive_reaction_and_rejects_outside_curve() {
+    use balance_sim::constraint::{Error as ConstraintError, Mode, Reaction};
+    use balance_sim::motor::Passive;
+    let mut params = f1();
+    params.static_friction = q(1e6);
+    let model = Mechanics::new(params).unwrap();
+    let bare = motor();
+    let mut params = bare.parameters().clone();
+    params.passive = Some(Passive {
+        detent_nm: q(0.03),
+        friction_nm: q(0.005),
+        phase_rad: q(0.4),
+        smoothing_rad_s: q(0.05),
+    });
+    let passive = Motor::new(params).unwrap();
+    let initial = State {
+        velocity_m_s: 0.15,
+        pitch_rad: 0.02,
+        ..State::default()
+    };
+    let mode = |motor, rate_rad_s, acceleration_rad_s2| Plant::Constrained {
+        model: &model,
+        mode: Mode::Ideal {
+            motor,
+            enabled: true,
+            rate_rad_s,
+            acceleration_rad_s2,
+            slew_limit_rad_s2: 20.0,
+            loads: ExternalLoads::default(),
+        },
+    };
+    let plain = mode(&bare, 3.0, 5.0).evaluate(initial).unwrap();
+    let plant = mode(&passive, 3.0, 5.0);
+    let with = plant.evaluate(initial).unwrap();
+    let torque = |point: balance_sim::integrator::Point| match point.reaction.unwrap() {
+        Reaction::IdealTorque { per_wheel_nm, .. } => per_wheel_nm,
+        _ => panic!("expected ideal reaction"),
+    };
+    let passive_torque = -0.03 * (-200.0_f64 * initial.pitch_rad + 0.4).sin()
+        - 0.005 * (3.0_f64 / 0.05).tanh();
+    near(torque(plain) - torque(with), passive_torque, 1e-10);
+    let result = advance(plant, initial, 0, 20_000_000, Limits::default()).unwrap();
+    near(result.work_j, result.sample.energy_j - with.energy_j, 1e-7);
+
+    let mut params = bare.parameters().clone();
+    let curve = TorqueCurve::new(vec![
+        Knot {
+            speed_rad_s: q(0.0),
+            torque_nm: q(0.3),
+        },
+        Knot {
+            speed_rad_s: q(10.0),
+            torque_nm: q(0.15),
+        },
+    ])
+    .unwrap();
+    params.rotor_curve = curve.clone();
+    params.command_curve = curve;
+    let narrow = Motor::new(params).unwrap();
+    let outside = State {
+        velocity_m_s: 11.0 * 0.05,
+        ..State::default()
+    };
+    assert_eq!(
+        mode(&narrow, 11.0, 0.0).evaluate(outside),
+        Err(Error::Constraint(ConstraintError::OutsideEnvelope))
+    );
+}
+
+#[test]
 fn ideal_rejects_impossible_torque_speed_acceleration_and_disabled() {
     use balance_sim::constraint::{Error as ConstraintError, Mode};
     let model = Mechanics::new(f1()).unwrap();
@@ -1199,6 +1378,60 @@ fn jam_deadline_is_recorded_during_integration_and_survives_segmentation() {
         }
         assert!(monitor.mismatch());
     }
+}
+
+#[test]
+fn scheduler_external_inhibit_wins_before_step_and_load_is_not_retroactive() {
+    use balance_sim::drive::Drive;
+    use balance_sim::scheduler::{Fault, Observation, Outcome, Scheduler, Timing};
+    let model = Mechanics::new(f1()).unwrap();
+    let motor = motor();
+    let l = Limits::default();
+    let mut scheduler = Scheduler::armed(0, 0, Timing::default(), 16).unwrap();
+    let mut drive = Drive::synchronized(&model, &motor, State::default(), 0, 15_000).unwrap();
+    scheduler
+        .schedule_observation(
+            2_000_000,
+            Observation {
+                delivery_delay_ns: 0,
+                projection_delay_ns: 80_000,
+                completion_delay_ns: 109_000,
+                transport_delay_ns: 1_891_000,
+                outcome: Outcome::Accepted {
+                    rate_steps_s: 1000,
+                    gyro_origin_us: None,
+                },
+            },
+        )
+        .unwrap();
+    scheduler.schedule_inhibit(5_000_000).unwrap();
+    while let Some(time) = scheduler.next_event_ns().unwrap() {
+        if time > 5_000_000 {
+            break;
+        }
+        scheduler
+            .advance_drive(&mut drive, &model, &motor, time, l)
+            .unwrap();
+    }
+    assert_eq!(drive.count(), 0);
+    assert_eq!(scheduler.fault(), Some(Fault::ExternalInhibit));
+
+    let mut scheduler = Scheduler::armed(0, 0, Timing::default(), 8).unwrap();
+    let mut drive = Drive::synchronized(&model, &motor, State::default(), 0, 15_000).unwrap();
+    scheduler
+        .schedule_disturbance(
+            500_000,
+            ExternalLoads {
+                axle_force_n: 1.0,
+                body_moment_nm: 0.0,
+            },
+        )
+        .unwrap();
+    let (result, _) = scheduler
+        .advance_drive(&mut drive, &model, &motor, 500_000, l)
+        .unwrap();
+    assert_eq!(result.state, State::default());
+    assert!(result.sample.mechanics.axle_acceleration_m_s2 > 0.0);
 }
 
 #[test]

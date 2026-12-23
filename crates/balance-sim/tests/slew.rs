@@ -67,6 +67,14 @@ fn reversal_hold_and_fractional_knots_are_partition_invariant() {
 }
 
 #[test]
+fn acceleration_quantization_never_rounds_above_requested_limit() {
+    let mut clock = SlewClock::new(0, 15_000, 1.0000009).unwrap();
+    clock.authorize(100);
+    assert!(clock.advance_to(100_000_000).unwrap().is_none());
+    assert_eq!(clock.rate_steps_s(), 0.1);
+}
+
+#[test]
 fn disable_discards_partial_ramp_phase_before_rearm() {
     let mut clock = SlewClock::new(0, 15_000, 1000.0).unwrap();
     clock.authorize(100);

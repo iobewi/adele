@@ -103,6 +103,99 @@ fn fault_records_each_waiting_observation_discarded() {
 }
 
 #[test]
+fn obsolete_transport_cannot_win_at_same_timestamp_as_new_completion() {
+    let mut scheduler = Scheduler::armed(0, 0, Timing::default(), 16).unwrap();
+    scheduler
+        .schedule_observation(
+            2_000_000,
+            Observation {
+                transport_delay_ns: 2_000_000,
+                ..accepted(1)
+            },
+        )
+        .unwrap();
+    scheduler
+        .schedule_observation(4_000_000, accepted(2))
+        .unwrap();
+    let log = run(&mut scheduler, 4_109_000);
+    assert_eq!(scheduler.demand(), Some(2));
+    assert!(!log.iter().any(|event| matches!(
+        event.kind,
+        Kind::Applied { rate_steps_s: 1 }
+    )));
+    assert!(log.iter().any(|event| event.kind == Kind::Suppressed));
+}
+
+#[test]
+fn dropped_callback_does_not_extend_original_watchdog_deadline() {
+    let mut scheduler = Scheduler::armed(0, 0, Timing::default(), 16).unwrap();
+    scheduler
+        .schedule_observation(
+            2_000_000,
+            Observation {
+                outcome: Outcome::Dropped,
+                ..accepted(0)
+            },
+        )
+        .unwrap();
+    run(&mut scheduler, 7_000_999);
+    assert_eq!(scheduler.fault(), None);
+    let log = run(&mut scheduler, 7_001_000);
+    assert!(log.contains(&Event {
+        time_ns: 7_001_000,
+        kind: Kind::Inhibited(Fault::StaleEstimate),
+    }));
+}
+
+#[test]
+fn gyro_only_origin_cannot_be_renewed_by_an_observation() {
+    let mut scheduler = Scheduler::armed(0, 0, Timing::default(), 16).unwrap();
+    for (time, origin) in [(2_000_000, 0), (4_000_000, 1000)] {
+        scheduler
+            .schedule_observation(
+                time,
+                Observation {
+                    outcome: Outcome::Accepted {
+                        rate_steps_s: 5,
+                        gyro_origin_us: Some(origin),
+                    },
+                    ..accepted(5)
+                },
+            )
+            .unwrap();
+    }
+    let log = run(&mut scheduler, 4_080_000);
+    assert!(log.contains(&Event {
+        time_ns: 4_080_000,
+        kind: Kind::Inhibited(Fault::InvalidObservation),
+    }));
+}
+
+#[test]
+fn stale_reordered_sample_is_rejected_at_projection_with_age_fault() {
+    let mut scheduler = Scheduler::armed(0, 0, Timing::default(), 16).unwrap();
+    scheduler
+        .schedule_observation(
+            1_000_000,
+            Observation {
+                delivery_delay_ns: 9_000_000,
+                ..accepted(1)
+            },
+        )
+        .unwrap();
+    for time in [3_000_000, 6_000_000, 9_000_000] {
+        scheduler
+            .schedule_observation(time, accepted(2))
+            .unwrap();
+    }
+    let log = run(&mut scheduler, 10_080_000);
+    assert!(log.contains(&Event {
+        time_ns: 10_080_000,
+        kind: Kind::Inhibited(Fault::StaleEstimate),
+    }));
+}
+
+#[test]
 fn gyro_episode_expires_between_projection_and_completion() {
     let mut scheduler = Scheduler::armed(495_000_000, 495_000, Timing::default(), 8).unwrap();
     scheduler
