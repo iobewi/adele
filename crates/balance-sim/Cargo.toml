@@ -7,3 +7,6 @@ description = "Host-side planar wheeled inverted pendulum simulation"
 publish = false
 
 [dependencies]
+attitude-estimator = { path = "../attitude-estimator" }
+balance-control = { path = "../balance-control" }
+pid-core = { path = "../pid-core" }

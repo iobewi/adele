@@ -355,7 +355,7 @@ fn s2_noise_distribution_replay_and_independent_streams() {
     cfg.accel.noise_sigma_si = [Q(0.02); 3];
     cfg.gyro.noise_sigma_si = [Q(0.002); 3];
     let mut a = Sensor::new(cfg, 0, Ideal::default()).unwrap();
-    let mut b = a;
+    let mut b = Sensor::new(cfg, 0, Ideal::default()).unwrap();
     let mut different_cfg = cfg;
     different_cfg.accel.noise_sigma_si[0] = Q(0.0);
     let mut changed = Sensor::new(different_cfg, 0, Ideal::default()).unwrap();
@@ -525,4 +525,71 @@ fn s2_transactional_validation_and_time() {
         Sensor::new(cfg, 0, Ideal::default()),
         Err(Error::InvalidConfiguration)
     );
+}
+
+#[test]
+fn sim06_m12_hold_discontinuity_and_small_filter_steps() {
+    let mut cfg = config();
+    cfg.accel.filter_tau_s = Some(Q(0.001));
+    let input = |x| Ideal { accel_m_s2: [x; 3], gyro_rad_s: [x; 3] };
+    let mut a = Sensor::new(cfg, 0, input(0.0)).unwrap();
+    a.advance_to(100_000, input(1.0), Interpolation::Hold).unwrap();
+    assert_eq!(a.analog_si().accel_m_s2, [0.0; 3]);
+    a.replace_at_current_time(input(2.0)).unwrap();
+    assert_eq!(a.analog_si().gyro_rad_s, [2.0; 3]);
+    let mut a = Sensor::new(cfg, 0, input(0.0)).unwrap();
+    a.advance_to(1, input(1.0), Interpolation::Linear).unwrap();
+    close(a.analog_si().accel_m_s2[0], 0.000000499999833333375, 1e-18);
+    let mut a = Sensor::new(cfg, 0, input(0.0)).unwrap();
+    a.advance_to(9_000, input(1.0), Interpolation::Linear).unwrap();
+    close(a.analog_si().accel_m_s2[0], 1.0 - (-(-0.009_f64).exp_m1()) / 0.009, 1e-12);
+    cfg.accel.quantizer.min_code = 0;
+    assert!(Sensor::new(cfg, 0, input(0.0)).is_err());
+    let nominal = Config::nominal(1);
+    close(nominal.gyro.filter_tau_s.unwrap().value, 1.0 / (std::f64::consts::TAU * 135.9), 1e-16);
+}
+
+#[test]
+fn sim06_m12_brownian_sqrt_time_and_same_axis_independence() {
+    let mut cfg = config();
+    cfg.accel.drift_sigma_si_sqrt_s = [Q(1.0); 3];
+    let mut a = Sensor::new(cfg, 0, Ideal::default()).unwrap();
+    let mut b = Sensor::new(cfg, 0, Ideal::default()).unwrap();
+    a.advance_to(1_000_000, Ideal::default(), Interpolation::Hold).unwrap();
+    b.advance_to(4_000_000, Ideal::default(), Interpolation::Hold).unwrap();
+    close(b.analog_si().accel_m_s2[0], 2.0 * a.analog_si().accel_m_s2[0], 1e-14);
+    cfg.accel.drift_sigma_si_sqrt_s = [Q(0.0); 3];
+    cfg.accel.noise_sigma_si = [Q(1.0); 3];
+    let noise = Sensor::new(cfg, 0, Ideal::default()).unwrap();
+    assert!((noise.analog_si().accel_m_s2[0] - a.analog_si().accel_m_s2[0] / 0.001_f64.sqrt()).abs() > 1e-8);
+    cfg.seed = cfg.seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let shifted = Sensor::new(cfg, 0, Ideal::default()).unwrap();
+    cfg.seed = cfg.seed.wrapping_sub(0x9e37_79b9_7f4a_7c15);
+    let original = Sensor::new(cfg, 0, Ideal::default()).unwrap();
+    assert_ne!(shifted.analog_si().accel_m_s2[..2], original.analog_si().accel_m_s2[1..]);
+}
+
+#[test]
+fn sim06_o5_independent_noise_calendar_and_physical_knots() {
+    use balance_sim::sensor_clock::ClockedSensor;
+    let mut cfg = Config::nominal(19);
+    cfg.accel.noise_sigma_si = [Q(1.0); 3];
+    cfg.accel.drift_sigma_si_sqrt_s = [Q(0.05); 3];
+    let mut coarse = ClockedSensor::new(cfg, 0, 416, Ideal::default()).unwrap();
+    let mut fine = coarse;
+    for _ in 0..1000 {
+        let tick = coarse.next_noise_ns().unwrap();
+        assert_eq!(fine.next_noise_ns().unwrap(), tick);
+        while fine.time_ns() + 100_000 < tick {
+            fine.advance_to(fine.time_ns() + 100_000, Ideal::default(), Interpolation::Linear).unwrap();
+            let _ = fine.acquire().unwrap();
+        }
+        coarse.advance_to(tick, Ideal::default(), Interpolation::Linear).unwrap();
+        fine.advance_to(tick, Ideal::default(), Interpolation::Linear).unwrap();
+        vec_close(coarse.analog_si().accel_m_s2, fine.analog_si().accel_m_s2, 1e-12);
+        assert_eq!(coarse.acquire(), fine.acquire());
+    }
+    let before = fine;
+    assert!(fine.advance_to(fine.next_noise_ns().unwrap() + 1, Ideal::default(), Interpolation::Hold).is_err());
+    assert_eq!(fine, before);
 }

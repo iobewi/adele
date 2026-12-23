@@ -37,7 +37,9 @@ noise variance. Fix that schedule when comparing seeded traces; it is not
 a measured IMU noise spectral density.
 
 SplitMix64 with gamma 0x9e3779b97f4a7c15 and the standard finalizer uses
-stream initial state mix(seed + gamma * (index+1)) modulo 2^64. Stream indices
+stream initial state mix(seed + gamma * (index+1)) modulo 2^64 in the
+qualified SIM-05 revision. SIM-06 mixes the seed first (see simulation-sim06.md).
+Stream indices
 0..5 denote accel X/Y/Z and gyro X/Y/Z white noise; 6..11 denote their
 independent Brownian drift. Each normal draw uses two 52-bit open-interval
 uniform bin midpoints and Box-Muller cosine; no cached values. Sigma zero

@@ -157,3 +157,6 @@ physical-unit integer options and saturation flags. Advance the sensor
 through physical-time knots before acquiring; reading does not advance it.
 See [SIM-05](../../docs/simulation-sim05.md) for the numerical and
 reproducibility contract. Production estimator integration is SIM-06.
+
+SIM-06 introduces the production observation adapter and independent noise
+calendar; see [SIM-06](../../docs/simulation-sim06.md).

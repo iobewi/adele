@@ -342,7 +342,7 @@ fn mix(mut z: u64) -> u64 {
 
 impl Stream {
     fn new(seed: u64, index: usize) -> Self {
-        Self(mix(seed.wrapping_add(GAMMA.wrapping_mul(index as u64 + 1))))
+        Self(mix(mix(seed).wrapping_add(GAMMA.wrapping_mul(index as u64 + 1))))
     }
 
     fn next(&mut self) -> u64 {
@@ -436,6 +436,15 @@ impl Channel {
                     .normal(self.config.drift_sigma_si_sqrt_s[i].value * dt.sqrt());
         }
         self.draw_noise();
+        self.filter(dt, ideal, interpolation)
+    }
+
+    fn filter(
+        &mut self,
+        dt: f64,
+        ideal: [f64; 3],
+        interpolation: Interpolation,
+    ) -> Result<(), Error> {
         let next = self.analog(ideal)?;
         self.filtered = if let Some(tau) = self.config.filter_tau_s {
             let r = dt / tau.value;
@@ -462,6 +471,28 @@ impl Channel {
         }
         self.input = next;
         Ok(())
+    }
+
+    fn advance_held_random(
+        &mut self,
+        dt: f64,
+        ideal: [f64; 3],
+        interpolation: Interpolation,
+    ) -> Result<(), Error> {
+        for i in 0..3 {
+            let increment = self.config.drift_rate_si_s[i].value * dt;
+            self.drift[i] += increment;
+        }
+        self.filter(dt, ideal, interpolation)
+    }
+
+    fn renew_random(&mut self, dt: f64, ideal: [f64; 3]) -> Result<(), Error> {
+        for i in 0..3 {
+            self.drift[i] += self.drift_stream[i]
+                .normal(self.config.drift_sigma_si_sqrt_s[i].value * dt.sqrt());
+        }
+        self.draw_noise();
+        self.replace(ideal)
     }
 
     fn replace(&mut self, ideal: [f64; 3]) -> Result<(), Error> {
@@ -530,6 +561,37 @@ impl Sensor {
         Ok(())
     }
 
+    /// Advance the analog state while holding its stochastic input. Use
+    /// through the clocked sensor, not in combination with legacy advance_to.
+    pub(crate) fn advance_held_random(
+        &mut self,
+        time_ns: u64,
+        ideal: Ideal,
+        interpolation: Interpolation,
+    ) -> Result<(), Error> {
+        if self.time_ns >= time_ns {
+            return Err(Error::TimeNotIncreasing);
+        }
+        ideal.validate()?;
+        let dt = (time_ns - self.time_ns) as f64 / 1e9;
+        let mut next = *self;
+        next.accel.advance_held_random(dt, ideal.accel_m_s2, interpolation)?;
+        next.gyro.advance_held_random(dt, ideal.gyro_rad_s, interpolation)?;
+        next.time_ns = time_ns;
+        *self = next;
+        Ok(())
+    }
+
+    pub(crate) fn renew_random(&mut self, elapsed_ns: u64, ideal: Ideal) -> Result<(), Error> {
+        ideal.validate()?;
+        let mut next = *self;
+        let dt = elapsed_ns as f64 / 1e9;
+        next.accel.renew_random(dt, ideal.accel_m_s2)?;
+        next.gyro.renew_random(dt, ideal.gyro_rad_s)?;
+        *self = next;
+        Ok(())
+    }
+
     /// Apply a discontinuous truth change at the current physical instant,
     /// preserving noise, drift and enabled filter state. No hidden time step.
     pub fn replace_at_current_time(&mut self, ideal: Ideal) -> Result<(), Error> {
@@ -571,18 +633,18 @@ mod tests {
         assert_eq!(s.next(), 0x6e78_9e6a_a1b9_65f4);
         assert_eq!(s.next(), 0x06c4_5d18_8009_454f);
         let expected = [
-            0xbd75_0040_4196_173f,
-            0x85ed_d3ec_9fff_e3d7,
-            0x8cf9_0d60_e9f7_360d,
-            0xa039_012a_7b39_a0c9,
-            0x5938_fcdb_3d9d_a0d6,
-            0xa8c7_8718_b7ba_857c,
-            0xb19e_9f70_0d96_dc29,
-            0x451b_54e1_49ec_fd4f,
-            0x7061_071f_52be_f900,
-            0x41b5_8eb7_eb63_ad00,
-            0xf506_6016_9d72_31b5,
-            0x1250_c0e1_c59d_068b,
+            0xa886_d2dd_43b1_3959,
+            0xb2f2_bdbf_d3ee_4ac8,
+            0xad59_78a6_db0e_f7a3,
+            0x3380_98f0_36de_bb99,
+            0xa96b_cb2c_c56b_606c,
+            0x2b4e_bd8b_a2d3_f7ec,
+            0x9fb2_20a4_3e50_5bb2,
+            0x68d3_f289_e850_0816,
+            0x6c84_7c64_c6ef_530f,
+            0xdbf6_9469_cbe5_dd9e,
+            0xc1a0_061a_bf96_832e,
+            0x390a_f3d1_8295_10b9,
         ];
         for (i, value) in expected.into_iter().enumerate() {
             assert_eq!(Stream::new(0x5349_4d30_3500_0001, i).next(), value);
