@@ -108,15 +108,11 @@ fn envelope_knots_distinct_curves_and_stalled_rotor() {
             near(s.electromagnetic_nm, sign * expected, 1e-12);
             assert!(s.command_in_domain);
         }
-        let s = motor
-            .evaluate(command(0.0, sign * 31.0), 0.0, 0.0)
-            .unwrap();
+        let s = motor.evaluate(command(0.0, sign * 31.0), 0.0, 0.0).unwrap();
         assert!(!s.command_in_domain);
         assert!(s.rotor_in_domain);
         assert_eq!(s.electromagnetic_nm, 0.0);
-        let s = motor
-            .evaluate(command(0.0, 0.0), 0.0, sign * 31.0)
-            .unwrap();
+        let s = motor.evaluate(command(0.0, 0.0), 0.0, sign * 31.0).unwrap();
         assert!(!s.rotor_in_domain);
         assert!(s.command_in_domain);
         assert_eq!(s.electromagnetic_nm, 0.0);
@@ -150,6 +146,7 @@ fn phase_boundaries_no_implicit_resync() {
 }
 
 #[test]
+#[allow(clippy::manual_clamp)] // Independent piecewise oracle, not the production clamp.
 fn independent_torque_oracle_seeded_grid() {
     let motor = Motor::new(parameters()).unwrap();
     // Independent piecewise affine expressions for the fixed F6 fixture.
@@ -319,9 +316,7 @@ fn invalid_inputs_and_extreme_values_are_typed_errors() {
     ])
     .is_err());
     let motor = Motor::new(parameters()).unwrap();
-    assert!(motor
-        .evaluate(command(f64::NAN, 0.0), 0.0, 0.0)
-        .is_err());
+    assert!(motor.evaluate(command(f64::NAN, 0.0), 0.0, 0.0).is_err());
     assert!(motor
         .evaluate(command(f64::MAX, 0.0), -f64::MAX, 0.0)
         .is_err());
