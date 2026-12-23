@@ -17,15 +17,41 @@ def trajectory(result):
     if result.returncode:
         return "ERROR"
     try:
-        stop, ns, _, _, peak, late, rms, samples, saturation, *_ = result.stdout.strip().split(";")
-        metrics = list(map(float, (peak, late, rms)))
-        if not all(map(math.isfinite, metrics)):
+        fields = result.stdout.strip().split(";")
+        if len(fields) != 18:
+            return "INVALID_SUMMARY"
+        stop, ns, arm, release, peak, late, rms, samples, saturation, effort, displacement, velocity, position, final_velocity, settling, speed, slew, torque = fields
+        duration = int(ns)
+        samples, saturation = int(samples), int(saturation)
+        if not 0 <= duration <= 60_000_000_000 or not 0 <= saturation <= samples:
+            return "INVALID_SUMMARY"
+        if not 0 <= int(arm) < int(release):
+            return "INVALID_SUMMARY"
+        if not all(0 <= int(value) <= duration for value in (speed, slew, torque)):
+            return "INVALID_SUMMARY"
+        if not -1 <= int(settling) <= duration:
+            return "INVALID_SUMMARY"
+        if not all(math.isfinite(float(value)) and float(value) >= 0
+                   for value in (peak, late, effort, displacement, velocity)):
+            return "INVALID_SUMMARY"
+        if not all(math.isfinite(float(value)) for value in (position, final_velocity)):
+            return "INVALID_SUMMARY"
+        rms = float(rms)
+        if duration > 2_000_000_000 and (not math.isfinite(rms) or rms < 0):
             return "INCOMPLETE"
-        return ("TRAJECTORY_PASS" if stop == "Horizon" and int(ns) == 60_000_000_000
-                and metrics[0] <= 10 and metrics[1] <= 1 and metrics[2] <= 0.5
-                and int(samples) > 0 and int(saturation) * 10 <= int(samples) else "TRAJECTORY_FAIL")
+        if stop in ("Contact", "Slip", "InfeasibleTorque") or (
+                stop.startswith("Control(") and stop.endswith(")")):
+            return "TRAJECTORY_FAIL"
+        if stop != "Horizon":
+            return "INVALID_SUMMARY"
+        if not math.isfinite(rms):
+            return "INCOMPLETE"
+        return ("TRAJECTORY_PASS" if duration == 60_000_000_000
+                and float(peak) <= 10 and float(late) <= 1 and 0 <= rms <= 0.5
+                and samples > 0 and saturation * 10 <= samples else "TRAJECTORY_FAIL")
     except (ValueError, ZeroDivisionError):
         return "INVALID_SUMMARY"
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)

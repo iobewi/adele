@@ -100,3 +100,57 @@ fn sim07_signed_training_releases_use_production_feedback() {
         assert!(first.is_some_and(|rate| rate > 0));
     }
 }
+
+#[test]
+fn sim07_pd_stops_keep_prefix_and_metrics() {
+    use balance_sim::closed_loop::trial::{run, Stop};
+    use balance_sim::control_adapter::Event;
+
+    // Historical training-only negative controls, never reserved angles.
+    for (fixture, kp, kd) in [
+        (Fixture::IdealF1, 1_000_000, 10_000),
+        (Fixture::DynamicF6, 1_000_000, 10_000),
+        (Fixture::DynamicF6, 250_000, 50_000),
+    ] {
+        let gains = Gains {
+            kp: Gain::new(kp, 1_000_000),
+            ki: Gain::new(0, 1),
+            kd: Gain::new(kd, 1_000_000),
+        };
+        let trial = run(fixture, gains, 2000, 1, 3_000_000_000).unwrap();
+        match (fixture, kp) {
+            (Fixture::IdealF1, _) => {
+                assert_eq!(trial.stop, Stop::InfeasibleTorque);
+                assert!((2_369_000_000..2_370_000_000).contains(&trial.duration_ns));
+                assert!(trial.peak_pitch_deg > 10.0);
+                assert!(trial.rms_after_two_s_deg.is_some());
+            }
+            (Fixture::DynamicF6, 1_000_000) => {
+                assert_eq!(trial.stop, Stop::Slip);
+                assert_eq!(trial.duration_ns, 2_324_991_990);
+                assert!((trial.peak_pitch_deg - 16.497622849733972).abs() < 1e-6);
+                assert!((trial.peak_after_two_s_deg - 16.497622849733972).abs() < 1e-6);
+                assert!((trial.rms_after_two_s_deg.unwrap() - 12.037365962727726).abs() < 1e-6);
+                assert!((trial.effort_steps2_s - 32_118_341.94468527).abs() < 0.1);
+                assert!((trial.peak_displacement_m - 0.583119364457819).abs() < 1e-6);
+                assert!((trial.peak_velocity_m_s - 0.9044570781006237).abs() < 1e-6);
+            }
+            (Fixture::DynamicF6, _) => {
+                assert!(matches!(trial.stop, Stop::Control(_)));
+                assert_eq!(trial.duration_ns, 302_855_615);
+                assert!(trial.rms_after_two_s_deg.is_none());
+            }
+        }
+        assert!(trial.duration_ns > 0);
+        assert!(trial.effort_steps2_s > 0.0);
+        assert!(trial.applied_samples > 0);
+        assert!(trial.peak_displacement_m > 0.0);
+        assert!(trial.peak_velocity_m_s > 0.0);
+        let last = trial.trace.last().unwrap();
+        assert_eq!(last.time_ns, trial.duration_ns);
+        assert_eq!(last.truth, trial.final_state);
+        assert_eq!(last.applied_steps_s, None);
+        assert_eq!(last.executed_steps_s, 0.0);
+        assert!(last.events.iter().any(|e| matches!(e, Event::Inhibited(_))));
+    }
+}

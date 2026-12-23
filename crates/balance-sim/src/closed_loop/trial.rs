@@ -1,7 +1,7 @@
 //! Nominal causal closed loop. True kinematics are used only by the virtual IMU
 //! and diagnostic recorder; motor demand comes only from the production adapter.
 use super::{mechanics, motor, schedule, Fixture, Gains, FREQUENCY_HZ, MAX_STEPS_S, SLEW_RAD_S2};
-use crate::constraint::{Mode, Reaction};
+use crate::constraint::{self, Mode, Reaction};
 use crate::control_adapter::{Adapter, Event, Fault};
 use crate::drive::Drive;
 use crate::integrator::{self, Limits, Plant, Point};
@@ -24,6 +24,7 @@ pub enum Stop {
     Contact,
     Control(Fault),
     Slip,
+    InfeasibleTorque,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +101,23 @@ fn torque_bound(point: Point) -> bool {
                 || sample.electromagnetic_nm.abs() >= sample.available_nm
         })
     })
+}
+
+fn torque_occupancy(start_bound: bool, end_bound: bool, interval_ns: u64) -> u64 {
+    if start_bound || end_bound {
+        interval_ns
+    } else {
+        0
+    }
+}
+
+fn infeasible_torque(error: &integrator::Error) -> bool {
+    matches!(
+        error,
+        integrator::Error::Constraint(
+            constraint::Error::IncompatibleTorque { .. } | constraint::Error::OutsideEnvelope
+        )
+    )
 }
 
 fn common_rate(command: VelocityCommand) -> Result<i32> {
@@ -317,13 +335,43 @@ impl Actuator {
     ) -> Result<Segment> {
         match self {
             Self::Ideal(clock) => {
-                let report = integrator::advance(
-                    ideal_plant(clock, model, motor, end)?,
-                    state,
-                    start,
-                    end,
-                    Limits::default(),
-                )?;
+                let plant = ideal_plant(clock, model, motor, end)?;
+                let report =
+                    match integrator::advance(plant, state, start, end, Limits::default()) {
+                        Ok(report) => report,
+                        Err(integrator::Error::ConstraintEvent {
+                            last_supported_ns, ..
+                        }) => {
+                            // Repeat only the supported prefix with the original input
+                            // law. Never evaluate or project an infeasible endpoint.
+                            let mut supported_ns = last_supported_ns;
+                            let prefix = loop {
+                                match integrator::advance(
+                                    plant,
+                                    state,
+                                    start,
+                                    supported_ns,
+                                    Limits::default(),
+                                ) {
+                                    Ok(prefix) => break prefix,
+                                    Err(integrator::Error::ConstraintEvent {
+                                        last_supported_ns, ..
+                                    }) if last_supported_ns < supported_ns => {
+                                        supported_ns = last_supported_ns;
+                                    }
+                                    Err(error) => return Err(error.into()),
+                                }
+                            };
+                            return Ok(Segment {
+                                state: prefix.state,
+                                time_ns: prefix.time_ns,
+                                left: prefix.sample,
+                                right: prefix.sample,
+                                stop: Some(Stop::InfeasibleTorque),
+                            });
+                        }
+                        Err(error) => return Err(error.into()),
+                    };
                 let stop = report.termination.map(|_| Stop::Contact);
                 if stop.is_some() || inhibit {
                     return Ok(Segment {
@@ -335,7 +383,23 @@ impl Actuator {
                     });
                 }
                 clock.advance_to(end)?;
-                let right = self.point(model, motor, report.state, end)?;
+                let right = match self.point(model, motor, report.state, end) {
+                    Ok(point) => point,
+                    Err(error)
+                        if error
+                            .downcast_ref::<integrator::Error>()
+                            .is_some_and(infeasible_torque) =>
+                    {
+                        return Ok(Segment {
+                            state: report.state,
+                            time_ns: end,
+                            left: report.sample,
+                            right: report.sample,
+                            stop: Some(Stop::InfeasibleTorque),
+                        });
+                    }
+                    Err(error) => return Err(error),
+                };
                 Ok(Segment {
                     state: report.state,
                     time_ns: end,
@@ -401,7 +465,7 @@ pub fn run(
     };
     let (mut adapter, mut pipeline, arm_ns, release_ns) = initialize(&model, state, gains, seed)?;
     let mut actuator = Actuator::new(fixture, &model, &motor, state, release_ns)?;
-    let point = actuator.point(&model, &motor, state, release_ns)?;
+    let mut point = actuator.point(&model, &motor, state, release_ns)?;
     pipeline.replace_truth(truth(&model, state, point)?)?;
     let mut at = release_ns;
     let end = release_ns + horizon_ns;
@@ -445,7 +509,23 @@ pub fn run(
             .is_some_and(|deadline| deadline == next);
         let demand = adapter.demand().map(common_rate).transpose()?.unwrap_or(0);
         let initial_rate = actuator.rate();
-        let segment = actuator.advance(&model, &motor, state, at, next, watchdog)?;
+        let segment = match actuator.advance(&model, &motor, state, at, next, watchdog) {
+            Ok(segment) => segment,
+            Err(error)
+                if error
+                    .downcast_ref::<integrator::Error>()
+                    .is_some_and(infeasible_torque) =>
+            {
+                Segment {
+                    state,
+                    time_ns: at,
+                    left: point,
+                    right: point,
+                    stop: Some(Stop::InfeasibleTorque),
+                }
+            }
+            Err(error) => return Err(error),
+        };
         let interval_ns = segment.time_ns - at;
         let dt = interval_ns as f64 * 1e-9;
         if demand.unsigned_abs() == MAX_STEPS_S as u32 {
@@ -454,9 +534,8 @@ pub fn run(
         if (initial_rate - f64::from(demand)).abs() > 1e-9 {
             result.slew_bound_ns += interval_ns;
         }
-        if torque_bound(segment.left) {
-            result.torque_bound_ns += interval_ns;
-        }
+        result.torque_bound_ns +=
+            torque_occupancy(torque_bound(point), torque_bound(segment.left), interval_ns);
         result.effort_steps2_s += f64::from(demand).powi(2) * dt;
         let previous = state.pitch_rad.to_degrees();
         state = segment.state;
@@ -490,7 +569,7 @@ pub fn run(
         }
         if let Some(stop) = segment.stop {
             let events = adapter.inhibit_at(at)?;
-            if stop == Stop::Slip {
+            if stop != Stop::Contact {
                 actuator.inhibit()?;
             }
             result.stop = stop;
@@ -505,7 +584,8 @@ pub fn run(
             });
             break;
         }
-        let (observation, events) = pipeline.advance_to(
+        point = segment.right;
+        let (observation, mut events) = pipeline.advance_to(
             &mut adapter,
             at,
             truth(&model, state, segment.left)?,
@@ -530,11 +610,6 @@ pub fn run(
         if events.iter().any(|e| matches!(e, Event::Applied(_))) {
             let rate = applied.ok_or("applied command unavailable")?;
             actuator.authorize(rate)?;
-            pipeline.replace_truth(truth(
-                &model,
-                state,
-                actuator.point(&model, &motor, state, at)?,
-            )?)?;
             result.applied_samples += 1;
             if adapter
                 .pid_snapshot()
@@ -542,6 +617,30 @@ pub fn run(
             {
                 result.saturated_samples += 1;
             }
+            point = match actuator.point(&model, &motor, state, at) {
+                Ok(point) => point,
+                Err(error)
+                    if error
+                        .downcast_ref::<integrator::Error>()
+                        .is_some_and(infeasible_torque) =>
+                {
+                    events.extend(adapter.inhibit_at(at)?);
+                    actuator.inhibit()?;
+                    result.stop = Stop::InfeasibleTorque;
+                    result.trace.push(Trace {
+                        time_ns: elapsed,
+                        truth: state,
+                        observation,
+                        events,
+                        applied_steps_s: None,
+                        executed_steps_s: 0.0,
+                        pid: None,
+                    });
+                    break;
+                }
+                Err(error) => return Err(error),
+            };
+            pipeline.replace_truth(truth(&model, state, point)?)?;
         }
         if observation.is_some() || !events.is_empty() {
             result.trace.push(Trace {
@@ -559,4 +658,95 @@ pub fn run(
         result.rms_after_two_s_deg = Some((rms_integral / rms_duration).sqrt());
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use balance_control::Gain;
+
+    #[test]
+    fn sim07_torque_occupancy_includes_both_limits() {
+        assert_eq!(torque_occupancy(true, false, 100), 100);
+        assert_eq!(torque_occupancy(false, true, 100), 100);
+        assert_eq!(torque_occupancy(true, true, 100), 100);
+        assert_eq!(torque_occupancy(false, false, 100), 0);
+    }
+
+    #[test]
+    fn sim07_replay_observations_and_executed_rate() {
+        for (fixture, kp) in [(Fixture::IdealF1, 1_000_000), (Fixture::DynamicF6, 500_000)] {
+            let gains = Gains {
+                kp: Gain::new(kp, 1_000_000),
+                ki: Gain::new(8_000_000, 1_000_000),
+                kd: Gain::new(10_000, 1_000_000),
+            };
+            let trial = run(fixture, gains, 2000, 1, 500_000_000).unwrap();
+            assert_eq!(trial.stop, Stop::Horizon);
+            assert_eq!(trial.duration_ns, 500_000_000);
+            let initial = State {
+                pitch_rad: 2_f64.to_radians(),
+                ..State::default()
+            };
+            let (mut adapter, _, arm, release) =
+                initialize(&mechanics().unwrap(), initial, gains, 1).unwrap();
+            assert_eq!((arm, release), (trial.arm_ns, trial.release_ns));
+            let calendar = schedule(1);
+            let mut index = 0;
+            while calendar.at(index).unwrap().0 <= release {
+                index += 1;
+            }
+            let mut clock = SlewClock::new(
+                release,
+                MAX_STEPS_S,
+                SLEW_RAD_S2 / motor(fixture).unwrap().step_increment_rad(),
+            )
+            .unwrap();
+            let mut applied = 0;
+            let mut saturated = 0;
+            let mut effort = 0.0;
+            let mut demand = 0;
+            let mut previous = 0;
+            for row in &trial.trace {
+                let at = release + row.time_ns;
+                while clock.time_ns() < at {
+                    let next = clock.next_boundary_ns().unwrap().unwrap_or(at).min(at);
+                    clock.advance_to(next).unwrap();
+                }
+                effort += f64::from(demand).powi(2) * (row.time_ns - previous) as f64 * 1e-9;
+                previous = row.time_ns;
+                let acquisition = row.observation.map(|observation| {
+                    let (due, latency) = calendar.at(index).unwrap();
+                    assert_eq!(due, at);
+                    index += 1;
+                    (observation, latency, false)
+                });
+                let events = adapter.advance_boundary(at, acquisition).unwrap();
+                assert_eq!(events, row.events);
+                assert_eq!(adapter.pid_snapshot().copied(), row.pid);
+                assert_eq!(
+                    adapter.demand().map(|command| command.left_steps_s),
+                    row.applied_steps_s
+                );
+                for event in events {
+                    if let Event::Applied(command) = event {
+                        demand = common_rate(command).unwrap();
+                        clock.authorize(demand);
+                        applied += 1;
+                        if adapter.pid_snapshot().map_or(
+                            demand.unsigned_abs() == MAX_STEPS_S as u32,
+                            |snapshot| snapshot.saturated,
+                        ) {
+                            saturated += 1;
+                        }
+                    }
+                }
+                assert!((clock.rate_steps_s() - row.executed_steps_s).abs() < 1e-8);
+            }
+            effort += f64::from(demand).powi(2) * (trial.duration_ns - previous) as f64 * 1e-9;
+            assert_eq!(applied, trial.applied_samples);
+            assert_eq!(saturated, trial.saturated_samples);
+            assert!((effort - trial.effort_steps2_s).abs() < 1e-6);
+        }
+    }
 }

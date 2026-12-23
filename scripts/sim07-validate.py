@@ -47,6 +47,7 @@ def main():
     shutil.copyfile(a.freeze, a.output / "freeze.json")
     subprocess.run(["cargo", "build", "--release", "-p", "balance-sim", "--example", "sim07_trial"], check=True)
     exe = Path("target/release/examples/sim07_trial").resolve()
+    failed = False
     with (a.output / "results.csv").open("x", newline="") as stream:
         w = csv.writer(stream)
         w.writerow(["fixture", "phase", "angle_mdeg", "seed", "exit_code", "screen", "summary", "stderr", "trace_sha256"])
@@ -64,9 +65,15 @@ def main():
                                 shutil.copyfileobj(src, zipped)
                         checksum = digest(compressed)
                         trace.unlink()
-                    w.writerow([fixture, phase, angle, seed, result.returncode, search.trajectory(result), result.stdout.strip(), result.stderr.strip(), checksum])
+                    screen = search.trajectory(result)
+                    if not checksum or screen not in ("TRAJECTORY_PASS", "TRAJECTORY_FAIL"):
+                        failed = True
+                    if phase == "primary" and screen != "TRAJECTORY_PASS":
+                        failed = True
+                    w.writerow([fixture, phase, angle, seed, result.returncode, screen, result.stdout.strip(), result.stderr.strip(), checksum])
                     stream.flush()
+    return int(failed)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

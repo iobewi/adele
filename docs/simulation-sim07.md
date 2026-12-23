@@ -87,3 +87,30 @@ knot-sampled diagnostic, not independently established continuous-time
 clipping duration. The terminal slip/control-fault path explicitly inhibits
 the actuator. Tests use training angles only; the mutation script exercises
 polarity, slew diagnostics, field damping and angle partition.
+
+## SIM-07-R1 — differential corrections
+
+The independently qualified SIM-07 base is
+`2bda42abef3113d7f49fc8976b97cb04474be645`. Keep the gains fixed.
+The exact historical 96-run training grid is:
+
+```sh
+python3 scripts/sim07-search.py --output /tmp/sim07-training.csv \
+  --kp 250000 500000 1000000 --ki 4000000 8000000 --kd 10000 50000
+```
+
+The default grid is broader and must not be used to replace the frozen gains
+(O-6). Explicit physical/control stops are trajectory failures even when
+steady-state RMS is unavailable. The local validation runner exits nonzero
+for primary failures or missing/invalid evidence; completed diagnostic
+failures remain descriptive (O-7). This is not a modal or qualification verdict.
+
+R1 adds a fresh production-adapter replay of recorded observations, a causal
+rate replay and training-only negative controls with metric checks (m-19).
+Torque-bound occupancy includes either endpoint of each integration interval,
+including the right limit immediately after a STEP (m-20); it remains an
+approximation, not a continuous-time event measurement.
+An infeasible ideal constraint terminates with the supported prefix and
+explicit inhibition instead of discarding all accumulated evidence (m-21).
+Independent differential qualification is required; no mutation-score or
+C2/C3 requalification claim is made here.
