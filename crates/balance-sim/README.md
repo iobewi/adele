@@ -2,7 +2,7 @@
 
 Host-only, dependency-free Rust library for the Adele planar two-wheel
 inverted pendulum. SIM-02 implements the pointwise nonlinear mechanical
-model; see [SIM-01-R2 design](../../docs/simulation-design.md), sections 2–3.
+model and SIM-03 the pointwise stepper model; see [SIM-01-R2 design](../../docs/simulation-design.md), sections 2–3.
 
 ## Mechanical API
 
@@ -57,9 +57,8 @@ in SIM-04. M2 checks 10,000 seeded states on each of F1/F2 against independent
 body/wheel Newton–Euler balances and direct physical kinetic energy, plus
 invalid inputs. Additional pointwise tests exercise reaction sign, unstable
 upright response and contact classification; they do not close M3–M5 or
-qualify event localization. No motor, numerical integrator, sensor noise,
-controller adapter, gain search or physical qualification is implemented
-here.
+qualify event localization. No numerical integrator, sensor noise, controller adapter, gain search
+or physical qualification is implemented here.
 
 Host CI includes this crate. Target builds explicitly select the existing
 three embedded crates, including the former RISC-V checks/builds and Xtensa
@@ -86,3 +85,53 @@ When required normal force is nonpositive, adhesion is not evaluated:
 `exceeds_adhesion == false` in that case does not imply sufficient
 adhesion. Loss of normal contact independently makes the state unsupported.
 The error type implements the standard Rust error and display traits.
+
+## Instantaneous actuators (SIM-03)
+
+`motor::Motor` takes validated two-phase step resolution, configuration-
+specific rotor and command torque curves, relative-field damping and
+optional passive detent/Coulomb terms. All scalar physical inputs have
+explicit provenance; no fixture values are measurements of Adele.
+The selected out-of-domain policy is zero electromagnetic torque with
+separate flags for each curve. Disabled commands have zero authorized rate;
+hold keeps the phase and uses rate zero. `PulsePhase` represents explicitly
+executed, forward-normalized external STEP events: no clock, rate limiter,
+polarity adapter or fractional pulse scheduler is implemented here.
+The caller supplies the authorized executed envelope rate; changing it
+does not change phase. The command angle is relative mechanical angle,
+not electrical phase, and electrical phase error uses Nf/4 cycles per turn.
+Only explicit synchronized initialization sets the origin. Integer count
+and phase resolution overflow return an error rather than losing events.
+
+`Motor::evaluate` returns instantaneous electrical phase error, well index,
+warning, available and electromagnetic torque, passive torque, detent
+energy and friction power. A warning/well index describes the instantaneous
+state, not a proven dynamic slip, persistence, stall or reset. Those
+event classifications, the timed A1 accumulator and unloaded-rotor
+ramp oracle are pending SIM-04. The input curve configuration must match
+the operating point; no physical current/voltage scaling is assumed.
+
+`evaluate_pair` derives rotor angle x/r-theta and rate v/r-omega, sums the
+two transmitted torques and invokes the qualified mechanics once. Unequal
+wheel torque requires an explicit external ideal yaw constraint.
+Its combined energy adds the detent potential once; its power excludes
+conservative detent work. Electromagnetic damping is not passive axle
+damping. Use the mechanical contact validity flags before interpreting
+any sample as a physical state.
+
+### Numerical conditioning (SIM-02 O-1)
+
+The constructor tests the all-angle worst-case normalized determinant
+1-rho² against the unchanged 1e-8 threshold. This bounds the scaled
+condition number (1+abs(rho))/(1-abs(rho)) by approximately 4e8, not the
+unscaled condition number or forward error. Evaluation independently tests
+the determinant, finite intermediate/results and the per-equation residual
+1e-10*max(1,abs(RHS)). Independent SIM-02 review observed frequent residual
+rejections from 1e-8 to 1e-6 (52–62%), 3% around 1e-5, and none around
+1e-4 or higher in its 4,000-case-per-band campaign. Near the threshold,
+rounding can obscure residuals (reported exact residual up to 3.2e-9,
+accepted solution relative error below 3e-8 in that campaign).
+A future integrator must propagate evaluation errors and terminate,
+not silently loosen the threshold or accept an invalid RK stage.
+These observations are empirical, not a new domain restriction.
+Construction admissibility is distinct from successful evaluation.

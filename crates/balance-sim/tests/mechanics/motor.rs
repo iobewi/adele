@@ -1,0 +1,331 @@
+use super::{f1, near, q};
+use balance_sim::mechanics::{Loads, Mechanics, State};
+use balance_sim::motor::{
+    evaluate_pair, Command, ElectricalConfiguration, Error, ExternalLoads, Knot, Motor, Parameters,
+    Passive, TorqueCurve, YawConstraint,
+};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+fn curve(knots: &[(f64, f64)]) -> TorqueCurve {
+    TorqueCurve::new(
+        knots
+            .iter()
+            .map(|&(speed, torque)| Knot {
+                speed_rad_s: q(speed),
+                torque_nm: q(torque),
+            })
+            .collect(),
+    )
+    .unwrap()
+}
+
+fn parameters() -> Parameters {
+    Parameters {
+        full_steps: 200,
+        microsteps: 16,
+        electrical: ElectricalConfiguration {
+            mode: "synthetic F6".into(),
+            current_a: q(1.0),
+            voltage_v: q(5.0),
+        },
+        rotor_curve: curve(&[(0.0, 0.3), (10.0, 0.15), (30.0, 0.0)]),
+        command_curve: curve(&[(0.0, 0.3), (10.0, 0.15), (30.0, 0.0)]),
+        field_damping_nm_s_rad: q(0.05),
+        passive: None,
+    }
+}
+
+fn command(position_rad: f64, rate_rad_s: f64) -> Command {
+    Command {
+        enabled: true,
+        position_rad,
+        rate_rad_s,
+    }
+}
+
+#[test]
+fn pulse_count_travel_reversal_hold_disable_and_resolution() {
+    for microsteps in [1, 16, 256] {
+        let mut p = parameters();
+        p.microsteps = microsteps;
+        let motor = Motor::new(p).unwrap();
+        let mut phase = motor.synchronized_phase(0.125).unwrap();
+        let mut count = 0_i64;
+        for i in 0..100_000 {
+            let direction = if i < 75_000 { 1 } else { -1 };
+            phase.step(direction, true, f64::from(direction)).unwrap();
+            count += i64::from(direction);
+            assert_eq!(phase.count(), count);
+            near(
+                phase.position_rad(),
+                0.125 + TAU * count as f64 / (200.0 * f64::from(microsteps)),
+                1e-10,
+            );
+        }
+        let held = phase;
+        assert_eq!(phase.step(1, true, 0.0), Err(Error::InvalidCommand));
+        assert_eq!(phase.step(-1, false, -1.0), Err(Error::InvalidCommand));
+        assert_eq!(phase.step(-1, true, 1.0), Err(Error::InvalidCommand));
+        assert_eq!(phase, held);
+        assert_eq!(phase.command(false, 0.0).position_rad, held.position_rad());
+    }
+}
+
+#[test]
+fn co_rotation_hold_and_disabled() {
+    let motor = Motor::new(parameters()).unwrap();
+    for speed in [0.0, 5.0, 10.0, 20.0, -5.0, -10.0, -20.0] {
+        let sample = motor.evaluate(command(0.2, speed), 0.2, speed).unwrap();
+        assert_eq!(sample.electromagnetic_nm, 0.0);
+        near(sample.command_frequency_hz, 50.0 * speed.abs() / TAU, 1e-12);
+    }
+    for speed in [-1.0, 1.0] {
+        let hold = motor.evaluate(command(0.0, 0.0), 0.0, speed).unwrap();
+        near(hold.electromagnetic_nm, -0.05 * speed, 1e-12);
+        let disabled = motor.evaluate(Command::default(), 0.1, speed).unwrap();
+        assert_eq!(disabled.electromagnetic_nm, 0.0);
+        assert_eq!(disabled.transmitted_nm, 0.0);
+    }
+}
+
+#[test]
+fn envelope_knots_distinct_curves_and_stalled_rotor() {
+    let mut p = parameters();
+    p.command_curve = curve(&[(0.0, 0.2), (10.0, 0.1), (30.0, 0.0)]);
+    let motor = Motor::new(p).unwrap();
+    for sign in [-1.0, 1.0] {
+        for (rate, expected) in [
+            (0.0, 0.2),
+            (5.0, 0.15),
+            (10.0, 0.1),
+            (20.0, 0.05),
+            (30.0, 0.0),
+        ] {
+            let s = motor
+                .evaluate(command(sign * PI / 100.0, sign * rate), 0.0, 0.0)
+                .unwrap();
+            near(s.available_nm, expected, 1e-12);
+            near(s.electromagnetic_nm, sign * expected, 1e-12);
+            assert!(s.command_in_domain);
+        }
+        let s = motor
+            .evaluate(command(0.0, sign * 31.0), 0.0, 0.0)
+            .unwrap();
+        assert!(!s.command_in_domain);
+        assert!(s.rotor_in_domain);
+        assert_eq!(s.electromagnetic_nm, 0.0);
+        let s = motor
+            .evaluate(command(0.0, 0.0), 0.0, sign * 31.0)
+            .unwrap();
+        assert!(!s.rotor_in_domain);
+        assert!(s.command_in_domain);
+        assert_eq!(s.electromagnetic_nm, 0.0);
+    }
+}
+
+#[test]
+fn phase_boundaries_no_implicit_resync() {
+    let mut p = parameters();
+    p.full_steps = 4;
+    let motor = Motor::new(p).unwrap();
+    let epsilon = 1e-12;
+    for (delta, warning, well) in [
+        (-PI - epsilon, true, -1.0),
+        (-PI, true, 0.0),
+        (-FRAC_PI_2 - epsilon, true, 0.0),
+        (-FRAC_PI_2, false, 0.0),
+        (0.0, false, 0.0),
+        (FRAC_PI_2, false, 0.0),
+        (FRAC_PI_2 + epsilon, true, 0.0),
+        (PI - epsilon, true, 0.0),
+        (PI, true, 1.0),
+        (TAU, true, 1.0),
+        (0.0, false, 0.0),
+    ] {
+        let result = motor.evaluate(command(delta, 0.0), 0.0, 0.0).unwrap();
+        assert_eq!(result.phase.warning, warning);
+        assert_eq!(result.phase.well, well);
+        assert_eq!(result.phase.error_electrical_rad, delta);
+    }
+}
+
+#[test]
+fn independent_torque_oracle_seeded_grid() {
+    let motor = Motor::new(parameters()).unwrap();
+    // Independent piecewise affine expressions for the fixed F6 fixture.
+    fn capacity(speed: f64) -> f64 {
+        let speed = speed.abs();
+        if speed <= 10.0 {
+            0.3 - 0.015 * speed
+        } else if speed <= 30.0 {
+            0.0075 * (30.0 - speed)
+        } else {
+            0.0
+        }
+    }
+    let mut worst = 0.0_f64;
+    for a in -20..=20 {
+        for b in -20..=20 {
+            for i in -4..=4 {
+                let rotor_rate = f64::from(a) * 1.7;
+                let field_rate = f64::from(b) * 1.7;
+                let angle = f64::from(i) * 0.011;
+                let result = motor
+                    .evaluate(command(angle, field_rate), 0.0, rotor_rate)
+                    .unwrap();
+                let cap = capacity(rotor_rate).min(capacity(field_rate));
+                let free = cap * (50.0 * angle).sin() + 0.05 * (field_rate - rotor_rate);
+                let expected = if free > cap {
+                    cap
+                } else if free < -cap {
+                    -cap
+                } else {
+                    free
+                };
+                worst = worst.max((result.electromagnetic_nm - expected).abs());
+                near(result.available_nm, cap, 1e-12);
+                near(result.electromagnetic_nm, expected, 1e-12);
+                assert!(result.electromagnetic_nm.abs() <= result.available_nm + 1e-12);
+            }
+        }
+    }
+    println!("SIM-03 F6 oracle: 15129 cases, max torque error {worst:.16e} Nm");
+}
+
+#[test]
+fn detent_energy_gradient_and_200_stable_wells() {
+    let mut p = parameters();
+    p.passive = Some(Passive {
+        detent_nm: q(0.03),
+        friction_nm: q(0.005),
+        phase_rad: q(0.0),
+        smoothing_rad_s: q(0.01),
+    });
+    let motor = Motor::new(p).unwrap();
+    let sample = |phi, speed| motor.evaluate(Command::default(), phi, speed).unwrap();
+    let h = 1e-7;
+    let mut minima = 0;
+    for i in 0..200 {
+        let phi = TAU * f64::from(i) / 200.0;
+        let center = sample(phi, 0.0);
+        assert!(sample(phi - h, 0.0).detent_nm > 0.0);
+        assert!(sample(phi + h, 0.0).detent_nm < 0.0);
+        near(center.detent_energy_j, 0.0, 1e-12);
+        minima += 1;
+        let middle = phi + TAU / 800.0;
+        let slope = (sample(middle + h, 0.0).detent_energy_j
+            - sample(middle - h, 0.0).detent_energy_j)
+            / (2.0 * h);
+        near(sample(middle, 0.0).detent_nm, -slope, 1e-8);
+        near(sample(middle, 0.0).detent_nm, -0.03, 1e-12);
+        for speed in [-2.0, 0.0, 2.0] {
+            let s = sample(middle, speed);
+            assert_eq!(s.electromagnetic_nm, 0.0);
+            assert!(s.friction_power_w <= 0.0);
+            near(s.detent_nm + s.friction_nm, s.transmitted_nm, 1e-12);
+        }
+    }
+    assert_eq!(minima, 200);
+}
+
+#[test]
+fn coupled_reaction_power_and_relative_kinematics() {
+    let model = Mechanics::new(f1()).unwrap();
+    let motor = Motor::new(parameters()).unwrap();
+    let state = State {
+        position_m: 0.02,
+        pitch_rad: 0.1,
+        velocity_m_s: 0.05,
+        pitch_rate_rad_s: 0.2,
+    };
+    let phi = 0.02 / 0.05 - 0.1;
+    let rate = 0.05 / 0.05 - 0.2;
+    let cmd = command(phi + PI / 100.0, rate);
+    let sample = evaluate_pair(
+        &model,
+        [&motor, &motor],
+        state,
+        [cmd; 2],
+        ExternalLoads::default(),
+        YawConstraint::None,
+    )
+    .unwrap();
+    let tau = 2.0 * (0.3 - 0.015 * rate);
+    near(
+        sample.wheels[0].phase.error_electrical_rad,
+        FRAC_PI_2,
+        1e-12,
+    );
+    near(sample.mechanics.rotor_angle_rad, phi, 1e-12);
+    near(sample.mechanics.rotor_rate_rad_s, rate, 1e-12);
+    let direct = model
+        .evaluate(
+            state,
+            Loads {
+                motor_torque_nm: tau,
+                ..Loads::default()
+            },
+        )
+        .unwrap();
+    near(
+        sample.mechanics.axle_acceleration_m_s2,
+        direct.axle_acceleration_m_s2,
+        1e-10,
+    );
+    near(
+        sample.mechanics.pitch_acceleration_rad_s2,
+        direct.pitch_acceleration_rad_s2,
+        1e-10,
+    );
+    near(
+        sample.power_w,
+        tau * (state.velocity_m_s / 0.05) - tau * state.pitch_rate_rad_s,
+        1e-10,
+    );
+    assert_eq!(
+        evaluate_pair(
+            &model,
+            [&motor, &motor],
+            state,
+            [cmd, Command::default()],
+            ExternalLoads::default(),
+            YawConstraint::None,
+        ),
+        Err(Error::UnequalWheelTorque)
+    );
+}
+
+#[test]
+fn invalid_inputs_and_extreme_values_are_typed_errors() {
+    let mut p = parameters();
+    p.full_steps = 201;
+    assert!(Motor::new(p).is_err());
+    let mut p = parameters();
+    p.microsteps = 0;
+    assert!(Motor::new(p).is_err());
+    let mut p = parameters();
+    p.field_damping_nm_s_rad = q(-0.1);
+    assert!(Motor::new(p).is_err());
+    assert!(TorqueCurve::new(vec![]).is_err());
+    assert!(TorqueCurve::new(vec![
+        Knot {
+            speed_rad_s: q(0.0),
+            torque_nm: q(0.1),
+        },
+        Knot {
+            speed_rad_s: q(0.0),
+            torque_nm: q(0.2),
+        },
+    ])
+    .is_err());
+    let motor = Motor::new(parameters()).unwrap();
+    assert!(motor
+        .evaluate(command(f64::NAN, 0.0), 0.0, 0.0)
+        .is_err());
+    assert!(motor
+        .evaluate(command(f64::MAX, 0.0), -f64::MAX, 0.0)
+        .is_err());
+    assert!(motor
+        .evaluate(Command::default(), 0.0, f64::INFINITY)
+        .is_err());
+}

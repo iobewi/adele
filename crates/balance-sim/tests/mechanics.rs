@@ -501,3 +501,6 @@ fn error_implements_standard_error() {
     let error: &dyn std::error::Error = &Error::InvalidParameter("body mass");
     assert_eq!(error.to_string(), "invalid parameter: body mass");
 }
+
+#[path = "mechanics/motor.rs"]
+mod motor_cases;
