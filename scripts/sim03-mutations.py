@@ -3,9 +3,10 @@
 from pathlib import Path
 import subprocess
 import sys
+import shutil
+import tempfile
 
-source = Path(__file__).resolve().parents[1] / "crates/balance-sim/src/motor.rs"
-original = source.read_text()
+root = Path(__file__).resolve().parents[1]
 mutations = {
     "A01 reversed phase": (
         "command.position_rad - rotor_angle_rad",
@@ -54,21 +55,38 @@ mutations = {
         "delta - well * TAU",
     ),
     "R1-03 wrong negative half-open boundary": ("remainder < -PI", "remainder <= -PI"),
+    "R1-04 exact unrepresentable well accepted": (
+        "well.abs() >= (1_u64 << 53) as f64",
+        "well.abs() > (1_u64 << 53) as f64",
+    ),
     "A12 reverse passive friction": (
         "-passive.friction_nm.value",
         "passive.friction_nm.value",
     ),
 }
-command = ["cargo", "test", "-p", "balance-sim", "--test", "mechanics", "motor_cases::"]
-subprocess.run(command, cwd=source.parents[3], check=True)
+command = ["cargo", "test", "-p", "balance-sim", "--test", "mechanics"]
 failed = []
-try:
+# Mutate only a disposable copy. Even SIGKILL cannot modify the checkout.
+with tempfile.TemporaryDirectory(prefix="adele-mutations-") as directory:
+    work = Path(directory) / "workspace"
+    shutil.copytree(
+        root, work, ignore=shutil.ignore_patterns(".git", "target", "__pycache__")
+    )
+    source = work / "crates/balance-sim/src/motor.rs"
+    original = source.read_text()
+    subprocess.run(command + ["motor_cases::"], cwd=work, check=True)
+    subprocess.run(command + ["time_cases::m6_exact_well_limit_rejected"], cwd=work, check=True)
     for name, (old, new) in mutations.items():
         if original.count(old) != 1:
             raise RuntimeError(f"mutation anchor not unique: {name}")
         source.write_text(original.replace(old, new))
+        test_filter = (
+            "time_cases::m6_exact_well_limit_rejected"
+            if name.startswith("R1-04")
+            else "motor_cases::"
+        )
         result = subprocess.run(
-            command, cwd=source.parents[3], capture_output=True, text=True
+            command + [test_filter], cwd=work, capture_output=True, text=True
         )
         log = result.stdout + result.stderr
         # A compiler failure does not count as a killed behavioral mutation.
@@ -77,8 +95,7 @@ try:
         if not killed:
             print(log)
             failed.append(name)
-finally:
-    source.write_text(original)
+        source.write_text(original)
 if failed:
     sys.exit(1)
 print(f"{len(mutations)}/{len(mutations)} behavioral mutants detected")

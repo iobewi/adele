@@ -62,7 +62,8 @@ identification or hardware operation is included.
   m-3: error naming remains as already independently reviewed.
   m-4: zero current with a nonzero synthetic curve is not a measured motor
   operating point; no universal current-torque scaling is implied.
-  m-5: mutation workspace isolation still to complete.
+  m-5: the mutation runner now uses a disposable workspace copy; m-6 also
+  has an explicit boundary mutant in the campaign.
 
 Do not mark SIM-04, full A1/A2, M3-M5, N1/N2 or T1 qualified until all
 applicable contract tests and independent qualification are complete.
