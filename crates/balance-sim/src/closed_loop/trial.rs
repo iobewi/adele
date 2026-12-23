@@ -336,42 +336,43 @@ impl Actuator {
         match self {
             Self::Ideal(clock) => {
                 let plant = ideal_plant(clock, model, motor, end)?;
-                let report =
-                    match integrator::advance(plant, state, start, end, Limits::default()) {
-                        Ok(report) => report,
-                        Err(integrator::Error::ConstraintEvent {
-                            last_supported_ns, ..
-                        }) => {
-                            // Repeat only the supported prefix with the original input
-                            // law. Never evaluate or project an infeasible endpoint.
-                            let mut supported_ns = last_supported_ns;
-                            let prefix = loop {
-                                match integrator::advance(
-                                    plant,
-                                    state,
-                                    start,
-                                    supported_ns,
-                                    Limits::default(),
-                                ) {
-                                    Ok(prefix) => break prefix,
-                                    Err(integrator::Error::ConstraintEvent {
-                                        last_supported_ns, ..
-                                    }) if last_supported_ns < supported_ns => {
-                                        supported_ns = last_supported_ns;
-                                    }
-                                    Err(error) => return Err(error.into()),
+                let report = match integrator::advance(plant, state, start, end, Limits::default())
+                {
+                    Ok(report) => report,
+                    Err(integrator::Error::ConstraintEvent {
+                        last_supported_ns, ..
+                    }) => {
+                        // Repeat only the supported prefix with the original input
+                        // law. Never evaluate or project an infeasible endpoint.
+                        let mut supported_ns = last_supported_ns;
+                        let prefix = loop {
+                            match integrator::advance(
+                                plant,
+                                state,
+                                start,
+                                supported_ns,
+                                Limits::default(),
+                            ) {
+                                Ok(prefix) => break prefix,
+                                Err(integrator::Error::ConstraintEvent {
+                                    last_supported_ns,
+                                    ..
+                                }) if last_supported_ns < supported_ns => {
+                                    supported_ns = last_supported_ns;
                                 }
-                            };
-                            return Ok(Segment {
-                                state: prefix.state,
-                                time_ns: prefix.time_ns,
-                                left: prefix.sample,
-                                right: prefix.sample,
-                                stop: Some(Stop::InfeasibleTorque),
-                            });
-                        }
-                        Err(error) => return Err(error.into()),
-                    };
+                                Err(error) => return Err(error.into()),
+                            }
+                        };
+                        return Ok(Segment {
+                            state: prefix.state,
+                            time_ns: prefix.time_ns,
+                            left: prefix.sample,
+                            right: prefix.sample,
+                            stop: Some(Stop::InfeasibleTorque),
+                        });
+                    }
+                    Err(error) => return Err(error.into()),
+                };
                 let stop = report.termination.map(|_| Stop::Contact);
                 if stop.is_some() || inhibit {
                     return Ok(Segment {
@@ -733,10 +734,12 @@ mod tests {
                         demand = common_rate(command).unwrap();
                         clock.authorize(demand);
                         applied += 1;
-                        if adapter.pid_snapshot().map_or(
-                            demand.unsigned_abs() == MAX_STEPS_S as u32,
-                            |snapshot| snapshot.saturated,
-                        ) {
+                        if adapter
+                            .pid_snapshot()
+                            .map_or(demand.unsigned_abs() == MAX_STEPS_S as u32, |snapshot| {
+                                snapshot.saturated
+                            })
+                        {
                             saturated += 1;
                         }
                     }
