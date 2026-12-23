@@ -56,6 +56,13 @@ impl Pipeline {
         })
     }
 
+    /// Change right-limit truth after command application at the current time.
+    /// Does not acquire another sample or advance the filter.
+    pub fn replace_truth(&mut self, right: Ideal) -> Result<(), Error> {
+        self.sensor.replace_at_current_time(right)?;
+        Ok(())
+    }
+
     /// Next independent stochastic, acquisition or control boundary.
     /// The physics driver may additionally insert smaller integration knots.
     pub fn next_event_ns(&self, adapter: &Adapter) -> Result<u64, Error> {

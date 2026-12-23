@@ -244,6 +244,15 @@ impl Adapter {
         self.pending.is_none().then(|| self.controller.snapshot())
     }
 
+    /// Read-only production PID diagnostics, only after the actual callback completes.
+    pub fn pid_snapshot(&self) -> Option<&pid_core::Snapshot> {
+        if self.pending.is_some() {
+            None
+        } else {
+            self.controller.pid_snapshot()
+        }
+    }
+
     pub fn watchdog_deadline_ns(&self) -> Result<Option<u64>, Fault> {
         if self.fault.is_some() {
             return Ok(None);

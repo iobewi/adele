@@ -8,6 +8,7 @@
 
 pub mod acquisition;
 pub mod clock;
+pub mod closed_loop;
 pub mod constraint;
 pub mod control_adapter;
 pub mod drive;

@@ -122,6 +122,8 @@ pub struct Report {
     pub time_ns: u64,
     pub state: State,
     pub sample: Point,
+    /// Limit immediately before any coincident STEP or inhibit.
+    pub left_sample: Point,
     pub work_j: f64,
     pub trials: u32,
     pub step_edges: u32,
@@ -177,6 +179,16 @@ impl Drive {
 
     pub fn time_ns(&self) -> u64 {
         self.clock.time_ns()
+    }
+
+    /// Earliest STEP, slew knot or synchronism deadline, for a coupled sensor clock.
+    pub fn next_boundary_ns(&self) -> Result<Option<u64>, Error> {
+        Ok(self
+            .clock
+            .next_boundary()?
+            .into_iter()
+            .chain(self.tracker.warning_deadline_ns()?)
+            .min())
     }
 
     pub const fn synchronism(&self) -> Synchronism {
@@ -253,10 +265,12 @@ impl Drive {
             return Err(clock::Error::TimeRegression.into());
         }
         let mut next = *self;
+        let initial_point = next.plant(model, motor, loads).evaluate(next.state)?;
         let mut report = Report {
             time_ns: next.time_ns(),
             state: next.state,
-            sample: next.plant(model, motor, loads).evaluate(next.state)?,
+            sample: initial_point,
+            left_sample: initial_point,
             work_j: 0.0,
             trials: 0,
             step_edges: 0,
@@ -330,6 +344,7 @@ impl Drive {
             report.state = segment.state;
             report.time_ns = segment.time_ns;
             report.sample = segment.sample;
+            report.left_sample = segment.sample;
             if segment.termination.is_some() {
                 report.termination = segment.termination;
                 next.clock.inhibit_at(segment.time_ns)?;
