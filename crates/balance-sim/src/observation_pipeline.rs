@@ -76,6 +76,11 @@ impl Pipeline {
             .min(adapter.next_event_ns()?.unwrap_or(u64::MAX)))
     }
 
+    /// Next acquisition, distinct from delivery and completion boundaries.
+    pub fn next_acquisition_ns(&self) -> Result<u64, Error> {
+        Ok(self.schedule.at(self.next_index)?.0)
+    }
+
     /// Advance the continuous sensor from the previous knot to the left
     /// limit, then apply the right-continuous truth before acquisition.
     /// Missing is meaningful only on an acquisition boundary.
@@ -87,12 +92,28 @@ impl Pipeline {
         right: Ideal,
         missing: bool,
     ) -> Result<(Option<Observation>, Vec<Event>), Error> {
+        self.advance_with_delivery(adapter, at, left, right, missing, None)
+    }
+
+    /// One explicitly delayed acquisition; no change to physical sampling.
+    pub fn advance_with_delivery(
+        &mut self,
+        adapter: &mut Adapter,
+        at: u64,
+        left: Ideal,
+        right: Ideal,
+        missing: bool,
+        delivery_ns: Option<u64>,
+    ) -> Result<(Option<Observation>, Vec<Event>), Error> {
         if at < self.sensor.time_ns() || at > self.next_event_ns(adapter)? {
             return Err(Error::Time);
         }
-        let (due, latency) = self.schedule.at(self.next_index)?;
-        if missing && at != due {
+        let (due, mut latency) = self.schedule.at(self.next_index)?;
+        if (missing || delivery_ns.is_some()) && at != due {
             return Err(Error::Time);
+        }
+        if let Some(delay) = delivery_ns {
+            latency.delivery_ns = delay;
         }
         let mut next = self.sensor;
         if at > next.time_ns() {

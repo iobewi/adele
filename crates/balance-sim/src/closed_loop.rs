@@ -153,3 +153,5 @@ pub fn motor(fixture: Fixture) -> Result<Motor, motor::Error> {
 }
 
 pub mod trial;
+
+pub mod robustness;

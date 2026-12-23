@@ -1,6 +1,9 @@
 //! Nominal causal closed loop. True kinematics are used only by the virtual IMU
 //! and diagnostic recorder; motor demand comes only from the production adapter.
-use super::{mechanics, motor, schedule, Fixture, Gains, FREQUENCY_HZ, MAX_STEPS_S, SLEW_RAD_S2};
+use super::robustness::{self, Case, MATCH_NS, PULSE_START_NS};
+use super::{Fixture, Gains, FREQUENCY_HZ, MAX_STEPS_S};
+#[cfg(test)]
+use super::{mechanics, motor, schedule, SLEW_RAD_S2};
 use crate::constraint::{self, Mode, Reaction};
 use crate::control_adapter::{Adapter, Event, Fault};
 use crate::drive::Drive;
@@ -66,6 +69,11 @@ pub struct Trial {
     /// Diagnostic approximation, not a continuous-time upper bound.
     pub torque_bound_ns: u64,
     pub trace: Vec<Trace>,
+    /// Actually integrated axle-force impulse, not the requested pulse.
+    pub impulse_n_s: f64,
+    pub dropped_samples: u32,
+    /// Common physical-time grid for matched R2 trajectories only.
+    pub comparison: Vec<(u64, f64)>,
 }
 
 fn held(model: &Mechanics, state: State) -> Result<Ideal> {
@@ -126,15 +134,15 @@ fn common_rate(command: VelocityCommand) -> Result<i32> {
     Ok(command.left_steps_s)
 }
 
-fn initialize(
+fn initialize_configured(
     model: &Mechanics,
     state: State,
     gains: Gains,
-    seed: u64,
+    calendar: crate::acquisition::Schedule,
+    config: sensor::Config,
 ) -> Result<(Adapter, Pipeline, u64, u64)> {
-    let calendar = schedule(seed);
     let fixed = held(model, state)?;
-    let mut sensor = ClockedSensor::new(sensor::Config::nominal(seed), 0, FREQUENCY_HZ, fixed)?;
+    let mut sensor = ClockedSensor::new(config, 0, FREQUENCY_HZ, fixed)?;
     let mut adapter = gains.adapter()?;
     if !adapter
         .begin_initialization(ImmobilizationAssertion::caller_asserts_physical_immobilization())?
@@ -202,6 +210,25 @@ fn initialize(
     }
 }
 
+#[cfg(test)]
+fn initialize(
+    model: &Mechanics,
+    state: State,
+    gains: Gains,
+    seed: u64,
+) -> Result<(Adapter, Pipeline, u64, u64)> {
+    initialize_configured(model, state, gains, schedule(seed), sensor::Config::nominal(seed))
+}
+
+#[derive(Clone, Copy)]
+struct Inputs<'a> {
+    model: &'a Mechanics,
+    motor: &'a Motor,
+    slew: f64,
+    loads: ExternalLoads,
+    right_loads: ExternalLoads,
+}
+
 // The ideal fixture uses the same causal rate clock but imposes a feasible
 // continuous relative rotor speed, not stepper field phase. No state projection.
 enum Actuator {
@@ -219,17 +246,17 @@ struct Segment {
 
 fn ideal_plant<'a>(
     clock: &SlewClock,
-    model: &'a Mechanics,
-    motor: &'a Motor,
+    inputs: Inputs<'a>,
     end: u64,
 ) -> Result<Plant<'a>> {
+    let Inputs { model, motor, slew, loads, .. } = inputs;
     let rate = clock.rate_steps_s();
     let dt = (end - clock.time_ns()) as f64 * 1e-9;
     if dt <= 0.0 {
         return Err("nonpositive ideal interval".into());
     }
     let acceleration = ((clock.segment_end_rate(end)? - rate) * motor.step_increment_rad() / dt)
-        .clamp(-SLEW_RAD_S2, SLEW_RAD_S2);
+        .clamp(-slew, slew);
     Ok(Plant::Constrained {
         model,
         mode: Mode::Ideal {
@@ -237,8 +264,8 @@ fn ideal_plant<'a>(
             enabled: true,
             rate_rad_s: rate * motor.step_increment_rad(),
             acceleration_rad_s2: acceleration,
-            slew_limit_rad_s2: SLEW_RAD_S2,
-            loads: ExternalLoads::default(),
+            slew_limit_rad_s2: slew,
+            loads,
         },
     })
 }
@@ -246,20 +273,20 @@ fn ideal_plant<'a>(
 impl Actuator {
     fn new(
         fixture: Fixture,
-        model: &Mechanics,
-        motor: &Motor,
+        inputs: Inputs<'_>,
         state: State,
         at: u64,
     ) -> Result<Self> {
+        let Inputs { model, motor, slew, .. } = inputs;
         Ok(match fixture {
             Fixture::IdealF1 => Self::Ideal(SlewClock::new(
                 at,
                 MAX_STEPS_S,
-                SLEW_RAD_S2 / motor.step_increment_rad(),
+                slew / motor.step_increment_rad(),
             )?),
             Fixture::DynamicF6 => {
                 let mut drive =
-                    Drive::synchronized_slewed(model, motor, state, at, MAX_STEPS_S, SLEW_RAD_S2)?;
+                    Drive::synchronized_slewed(model, motor, state, at, MAX_STEPS_S, slew)?;
                 drive.authorize(true, 0)?;
                 Self::Dynamic(drive)
             }
@@ -311,21 +338,21 @@ impl Actuator {
         })
     }
 
-    fn point(&mut self, model: &Mechanics, motor: &Motor, state: State, at: u64) -> Result<Point> {
+    fn point(&mut self, inputs: Inputs<'_>, state: State, at: u64) -> Result<Point> {
         match self {
             Self::Ideal(clock) => {
                 let end = clock
                     .next_boundary_ns()?
                     .unwrap_or(u64::MAX)
                     .min(at + KNOT_NS);
-                Ok(ideal_plant(clock, model, motor, end)?.evaluate(state)?)
+                Ok(ideal_plant(clock, inputs, end)?.evaluate(state)?)
             }
             Self::Dynamic(drive) => Ok(drive
                 .advance_to(
-                    model,
-                    motor,
+                    inputs.model,
+                    inputs.motor,
                     at,
-                    ExternalLoads::default(),
+                    inputs.loads,
                     Limits::default(),
                 )?
                 .sample),
@@ -334,16 +361,16 @@ impl Actuator {
 
     fn advance(
         &mut self,
-        model: &Mechanics,
-        motor: &Motor,
+        inputs: Inputs<'_>,
         state: State,
         start: u64,
         end: u64,
         inhibit: bool,
     ) -> Result<Segment> {
+        let right_inputs = Inputs { loads: inputs.right_loads, ..inputs };
         match self {
             Self::Ideal(clock) => {
-                let plant = ideal_plant(clock, model, motor, end)?;
+                let plant = ideal_plant(clock, inputs, end)?;
                 let report = match integrator::advance(plant, state, start, end, Limits::default())
                 {
                     Ok(report) => report,
@@ -392,7 +419,7 @@ impl Actuator {
                     });
                 }
                 clock.advance_to(end)?;
-                let right = match self.point(model, motor, report.state, end) {
+                let right = match self.point(right_inputs, report.state, end) {
                     Ok(point) => point,
                     Err(error)
                         if error
@@ -414,28 +441,35 @@ impl Actuator {
                     time_ns: end,
                     left: report.sample,
                     right,
-                    stop,
+                    stop: if right.mechanics.contact.status.is_supported() { stop } else { Some(Stop::Contact) },
                 })
             }
             Self::Dynamic(drive) => {
                 let report = if inhibit {
                     drive.advance_to_inhibit(
-                        model,
-                        motor,
+                        inputs.model,
+                        inputs.motor,
                         end,
-                        ExternalLoads::default(),
+                        inputs.loads,
                         Limits::default(),
                     )?
                 } else {
                     drive.advance_to(
-                        model,
-                        motor,
+                        inputs.model,
+                        inputs.motor,
                         end,
-                        ExternalLoads::default(),
+                        inputs.loads,
                         Limits::default(),
                     )?
                 };
-                let stop = if report.termination.is_some() {
+                let right = if report.termination.is_none() && !inhibit
+                    && inputs.loads != inputs.right_loads {
+                    let change = drive.advance_to(inputs.model, inputs.motor, end, inputs.right_loads, Limits::default())?;
+                    change.sample
+                } else {
+                    report.sample
+                };
+                let stop = if report.termination.is_some() || !right.mechanics.contact.status.is_supported() {
                     Some(Stop::Contact)
                 } else if drive.synchronism().slipped() || drive.synchronism().persistent_loss() {
                     Some(Stop::Slip)
@@ -446,7 +480,7 @@ impl Actuator {
                     state: report.state,
                     time_ns: report.time_ns,
                     left: report.left_sample,
-                    right: report.sample,
+                    right,
                     stop,
                 })
             }
@@ -470,18 +504,32 @@ pub fn run(
     seed: u64,
     horizon_ns: u64,
 ) -> Result<Trial> {
+    run_configured(fixture, gains, angle_mdeg, seed, horizon_ns, Case::Nominal)
+}
+
+/// Execute a registered sensitivity case with the frozen production gains.
+pub fn run_robust(fixture: Fixture, angle_mdeg: i32, seed: u64, horizon_ns: u64, case: Case) -> Result<Trial> {
+    run_configured(fixture, robustness::frozen_gains(fixture), angle_mdeg, seed, horizon_ns, case)
+}
+
+fn run_configured(fixture: Fixture, gains: Gains, angle_mdeg: i32, seed: u64, horizon_ns: u64, case: Case) -> Result<Trial> {
     if horizon_ns == 0 || horizon_ns > super::HORIZON_NS || angle_mdeg.unsigned_abs() > 30_000 {
         return Err("invalid nominal trial".into());
     }
-    let model = mechanics()?;
-    let motor = motor(fixture)?;
+    let setup = robustness::setup(fixture, seed, case)?;
+    let model = setup.model;
+    let motor = setup.motor;
+    let mut inputs = Inputs {
+        model: &model, motor: &motor, slew: setup.slew,
+        loads: ExternalLoads::default(), right_loads: ExternalLoads::default(),
+    };
     let mut state = State {
         pitch_rad: (f64::from(angle_mdeg) / 1000.0).to_radians(),
         ..State::default()
     };
-    let (mut adapter, mut pipeline, arm_ns, release_ns) = initialize(&model, state, gains, seed)?;
-    let mut actuator = Actuator::new(fixture, &model, &motor, state, release_ns)?;
-    let mut point = actuator.point(&model, &motor, state, release_ns)?;
+    let (mut adapter, mut pipeline, arm_ns, release_ns) = initialize_configured(&model, state, gains, setup.schedule, setup.sensor)?;
+    let mut actuator = Actuator::new(fixture, inputs, state, release_ns)?;
+    let mut point = actuator.point(inputs, state, release_ns)?;
     pipeline.replace_truth(truth(&model, state, point)?)?;
     let mut at = release_ns;
     let end = release_ns + horizon_ns;
@@ -508,16 +556,26 @@ pub fn run(
         slew_bound_ns: 0,
         torque_bound_ns: 0,
         trace: Vec::new(),
+        impulse_n_s: 0.0,
+        dropped_samples: 0,
+        comparison: if case.matched() { vec![(0, state.pitch_rad.to_degrees())] } else { Vec::new() },
     };
     let mut torque_twice_ns = 0_u64;
     let mut rms_integral = 0.0;
     let mut rms_duration = 0.0;
+    let mut late_injected = false;
     while at < end {
-        let next = pipeline
+        let elapsed = at - release_ns;
+        let mut next = pipeline
             .next_event_ns(&adapter)?
             .min(actuator.next_boundary()?.unwrap_or(u64::MAX))
             .min(at + KNOT_NS)
             .min(end);
+        if case.matched() {
+            next = next.min(release_ns + (elapsed / MATCH_NS + 1) * MATCH_NS);
+        }
+        inputs.loads.axle_force_n = case.force(elapsed);
+        inputs.right_loads.axle_force_n = case.force(next - release_ns);
         if next <= at {
             return Err("nonprogressing event calendar".into());
         }
@@ -526,7 +584,7 @@ pub fn run(
             .is_some_and(|deadline| deadline == next);
         let demand = adapter.demand().map(common_rate).transpose()?.unwrap_or(0);
         let initial_rate = actuator.rate();
-        let segment = match actuator.advance(&model, &motor, state, at, next, watchdog) {
+        let segment = match actuator.advance(inputs, state, at, next, watchdog) {
             Ok(segment) => segment,
             Err(error)
                 if error
@@ -545,6 +603,7 @@ pub fn run(
         };
         let interval_ns = segment.time_ns - at;
         let dt = interval_ns as f64 * 1e-9;
+        result.impulse_n_s += inputs.loads.axle_force_n * dt;
         if demand.unsigned_abs() == MAX_STEPS_S as u32 {
             result.speed_bound_ns += interval_ns;
         }
@@ -569,8 +628,17 @@ pub fn run(
         } else if result.settling_ns.is_none() {
             result.settling_ns = Some(elapsed);
         }
-        if elapsed > 2_000_000_000 {
-            let included = (elapsed - 2_000_000_000) as f64 * 1e-9;
+        if case.matched() && (elapsed.is_multiple_of(MATCH_NS) || at == end || segment.stop.is_some()) {
+            result.comparison.push((elapsed, angle));
+        }
+        // Exclude the declared pulse/recovery window from steady-state metrics.
+        let gate = if matches!(case, Case::Pulse(_)) && elapsed > PULSE_START_NS {
+            case.late_gate_ns()
+        } else {
+            2_000_000_000
+        };
+        if elapsed > gate {
+            let included = (elapsed - gate) as f64 * 1e-9;
             let interval = dt.min(included);
             let start_angle = if interval < dt {
                 angle + (previous - angle) * interval / dt
@@ -605,13 +673,24 @@ pub fn run(
             break;
         }
         point = segment.right;
-        let (observation, mut events) = pipeline.advance_to(
+        let due = pipeline.next_acquisition_ns()? == at && elapsed >= PULSE_START_NS;
+        let missing = due && result.dropped_samples < case.drops();
+        let delivery = if due && case == Case::LateDelivery && !late_injected {
+            late_injected = true;
+            Some(9_000_000)
+        } else {
+            None
+        };
+        let (observation, mut events) = pipeline.advance_with_delivery(
             &mut adapter,
             at,
             truth(&model, state, segment.left)?,
             truth(&model, state, segment.right)?,
-            false,
+            missing,
+            delivery,
         )?;
+        result.dropped_samples += u32::from(missing);
+        inputs.loads = inputs.right_loads;
         if let Some(fault) = adapter.fault() {
             actuator.inhibit()?;
             verify_inhibited(&actuator, &adapter)?;
@@ -638,7 +717,7 @@ pub fn run(
             {
                 result.saturated_samples += 1;
             }
-            point = match actuator.point(&model, &motor, state, at) {
+            point = match actuator.point(inputs, state, at) {
                 Ok(point) => point,
                 Err(error)
                     if error
@@ -705,7 +784,7 @@ mod tests {
         for fixture in [Fixture::IdealF1, Fixture::DynamicF6] {
             let motor = motor(fixture).unwrap();
             let state = State::default();
-            let mut actuator = Actuator::new(fixture, &model, &motor, state, 0).unwrap();
+            let mut actuator = Actuator::new(fixture, Inputs { model: &model, motor: &motor, slew: SLEW_RAD_S2, loads: ExternalLoads::default(), right_loads: ExternalLoads::default() }, state, 0).unwrap();
             actuator.authorize(1000).unwrap();
             // The instantaneous rate is zero, but a STEP/ramp is pending.
             assert_eq!(actuator.rate(), 0.0);
