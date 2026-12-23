@@ -34,6 +34,13 @@ pub enum Error {
     Mechanics(mechanics::Error),
     Motor(motor::Error),
     Constraint(constraint::Error),
+    /// A feasible initial segment encountered an infeasible ideal stage.
+    /// No state is committed by this error; the bracket is diagnostic.
+    ConstraintEvent {
+        last_supported_ns: u64,
+        first_infeasible_ns: u64,
+        error: constraint::Error,
+    },
 }
 
 impl std::fmt::Display for Error {
@@ -410,7 +417,22 @@ fn advance_with<'a>(
             }
             result.trials += 1;
             let elapsed = (result.time_ns - start_ns) as f64;
-            let trial = rk4(&plant_at, result.state, result.sample, elapsed, dt)?;
+            let trial = match rk4(&plant_at, result.state, result.sample, elapsed, dt) {
+                Ok(trial) => trial,
+                Err(Error::Constraint(error @ (constraint::Error::IncompatibleTorque { .. }
+                    | constraint::Error::OutsideEnvelope))) => {
+                    if dt > 1 {
+                        dt /= 2;
+                        continue;
+                    }
+                    return Err(Error::ConstraintEvent {
+                        last_supported_ns: result.time_ns,
+                        first_infeasible_ns: result.time_ns + 1,
+                        error,
+                    });
+                }
+                Err(error) => return Err(error),
+            };
             let stage_changed = trial.stages.iter().any(|&p| changed(result.sample, p));
             let end_changed = changed(result.sample, trial.end);
             let excessive = excessive_phase_excursion(result.sample, &trial);

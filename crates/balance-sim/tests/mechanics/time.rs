@@ -1225,3 +1225,61 @@ fn n1_refuses_unresolvable_multiwell_jump_inside_one_tick() {
         Err(Error::UnresolvedEvent)
     ));
 }
+
+#[test]
+fn ideal_torque_feasibility_boundary_is_bracketed_not_clipped() {
+    use balance_sim::constraint::{Error as ConstraintError, Mode};
+    let model = Mechanics::new(f1()).unwrap();
+    let mut params = motor().parameters().clone();
+    let curve = || TorqueCurve::new(vec![
+        Knot { speed_rad_s: q(0.0), torque_nm: q(0.3) },
+        Knot { speed_rad_s: q(0.02), torque_nm: q(0.0) },
+    ]).unwrap();
+    params.rotor_curve = curve();
+    params.command_curve = curve();
+    let motor = Motor::new(params).unwrap();
+    let mode = Mode::Ideal {
+        motor: &motor, enabled: true, rate_rad_s: 0.0, acceleration_rad_s2: 1.0,
+        slew_limit_rad_s2: 20.0, loads: ExternalLoads::default(),
+    };
+    let initial = State::default();
+    let plant = Plant::Constrained { model: &model, mode };
+    // Independent scalar reduced equation, eliminate reaction torque.
+    let derivative = |theta: f64, omega: f64| {
+        let b = 0.3 * theta.cos();
+        let hx = 0.3 * theta.sin() * omega * omega;
+        let ht = 2.941995 * theta.sin();
+        let tdd = (0.05 * hx + ht - 0.05 * (2.9 * 0.05 + b)) /
+            (2.9 * 0.05_f64.powi(2) + 2.0 * b * 0.05 + 0.075);
+        let torque = 0.05 * (2.9 * 0.05 * (tdd + 1.0) + b * tdd - hx) / 2.0;
+        (tdd, torque)
+    };
+    let mut theta = 0.0;
+    let mut omega = 0.0;
+    let h = 2.5e-7;
+    let mut root = None;
+    for n in 1..=80_000_u64 {
+        // Heun independent low-step reference.
+        let (a, _) = derivative(theta, omega);
+        let (b, _) = derivative(theta + h * omega, omega + h * a);
+        theta += h * (omega + h * a / 2.0);
+        omega += h * (a + b) / 2.0;
+        let (_, torque) = derivative(theta, omega);
+        let rate = n as f64 * h;
+        if torque.abs() > 0.3 * (1.0 - rate / 0.02) {
+            root = Some(n * 250);
+            break;
+        }
+    }
+    let root = root.expect("reference feasibility boundary");
+    let err = advance(plant, initial, 0, 30_000_000, limits(100_000)).unwrap_err();
+    let Error::ConstraintEvent { last_supported_ns, first_infeasible_ns, error: ConstraintError::IncompatibleTorque { required_nm, available_nm } } = err else {
+        panic!("unexpected failure: {err:?}");
+    };
+    assert_eq!(last_supported_ns + 1, first_infeasible_ns);
+    assert!(first_infeasible_ns.abs_diff(root) <= 1000, "root={root}, actual={first_infeasible_ns}");
+    assert!(required_nm.abs() > available_nm);
+    let supported = advance(plant, initial, 0, last_supported_ns, limits(100_000)).unwrap();
+    assert!(supported.termination.is_none());
+    println!("ideal constraint root: actual={first_infeasible_ns}, reference={root}");
+}
