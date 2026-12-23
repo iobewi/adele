@@ -10,7 +10,7 @@ model and SIM-03 the pointwise stepper model; see [SIM-01-R2 design](../../docs/
   COM offsets, radius and track width, gravity, damping, rolling resistance,
   adhesion, body-envelope vertices, guard and IMU mounting metadata.
   Scalars carry explicit provenance; assumed intervals must contain their
-  selected value. Sensor mounting is validated but no IMU samples are produced.
+  selected value. Sensor mounting is validated and used by the SIM-05 IMU.
 - `Mechanics::new`: validates configuration and worst-case normalized
   mass-matrix determinant. The validated model cannot be mutated in place.
 - `State`: axle position and velocity, unwrapped pitch and pitch rate.
@@ -147,3 +147,13 @@ period deadlines, a signed integer phase accumulator and a loss latch.
 The command must already be authorized and slew-limited by the caller.
 This is SIM-04 work in progress; see the linked status for unqualified
 dynamic, constraint, scheduler and event-localization cases.
+
+## Virtual IMU (SIM-05)
+
+The host-only `sensor` module separates ideal SI kinematics, configurable
+analog bias, scale, noise/drift and causal filter state from raw six-axis
+observations. The observation includes acquisition time, signed codes,
+physical-unit integer options and saturation flags. Advance the sensor
+through physical-time knots before acquiring; reading does not advance it.
+See [SIM-05](../../docs/simulation-sim05.md) for the numerical and
+reproducibility contract. Production estimator integration is SIM-06.
