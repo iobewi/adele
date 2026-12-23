@@ -71,10 +71,7 @@ fn sim07_upright_nominal_is_deterministic() {
 fn sim07_signed_training_releases_use_production_feedback() {
     use balance_sim::closed_loop::trial::{run, Stop};
     use balance_sim::control_adapter::Event;
-    for (fixture, kp) in [
-        (Fixture::IdealF1, 1_000_000),
-        (Fixture::DynamicF6, 500_000),
-    ] {
+    for (fixture, kp) in [(Fixture::IdealF1, 1_000_000), (Fixture::DynamicF6, 500_000)] {
         let gains = Gains {
             kp: Gain::new(kp, 1_000_000),
             ki: Gain::new(8_000_000, 1_000_000),
@@ -86,19 +83,20 @@ fn sim07_signed_training_releases_use_production_feedback() {
         assert_eq!(negative.stop, Stop::Horizon);
         assert!(positive.final_state.pitch_rad.abs() < 1_f64.to_radians());
         assert!(negative.final_state.pitch_rad.abs() < 1_f64.to_radians());
-        assert!(
-            (positive.final_state.pitch_rad + negative.final_state.pitch_rad).abs() < 1e-8
-        );
+        assert!((positive.final_state.pitch_rad + negative.final_state.pitch_rad).abs() < 1e-8);
         assert!(positive.slew_bound_ns > 0);
         assert!(positive.slew_bound_ns <= positive.duration_ns);
-        let first = positive
-            .trace
-            .iter()
-            .flat_map(|row| &row.events)
-            .find_map(|event| match event {
-                Event::Applied(command) if command.left_steps_s != 0 => Some(command.left_steps_s),
-                _ => None,
-            });
+        let first =
+            positive
+                .trace
+                .iter()
+                .flat_map(|row| &row.events)
+                .find_map(|event| match event {
+                    Event::Applied(command) if command.left_steps_s != 0 => {
+                        Some(command.left_steps_s)
+                    }
+                    _ => None,
+                });
         assert!(first.is_some_and(|rate| rate > 0));
     }
 }
