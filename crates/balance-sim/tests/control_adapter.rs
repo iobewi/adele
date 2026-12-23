@@ -301,7 +301,9 @@ fn t1_actual_gyro_only_episode_deadline() {
     loop {
         let (at, latency) = schedule(416).at(index).unwrap();
         let finish = at + latency.delivery_ns + latency.completion_ns;
-        if finish >= expiry { break; }
+        if finish >= expiry {
+            break;
+        }
         advance(&mut a, at);
         let mut o = observation(at);
         o.accel_ug[0].saturated = true;
