@@ -28,7 +28,7 @@ impl Quantity {
         }
     }
 
-    fn validate(self, name: &'static str) -> Result<f64, Error> {
+    pub(crate) fn validate(self, name: &'static str) -> Result<f64, Error> {
         if !self.value.is_finite() {
             return Err(Error::InvalidParameter(name));
         }
@@ -45,17 +45,21 @@ impl Quantity {
         Ok(self.value)
     }
 
-    fn positive(self, name: &'static str) -> Result<f64, Error> {
+    pub(crate) fn positive(self, name: &'static str) -> Result<f64, Error> {
         let value = self.validate(name)?;
-        if value <= 0.0 {
+        if value <= 0.0
+            || matches!(self.provenance, Provenance::AssumedInterval { lower, .. } if lower <= 0.0)
+        {
             return Err(Error::InvalidParameter(name));
         }
         Ok(value)
     }
 
-    fn nonnegative(self, name: &'static str) -> Result<f64, Error> {
+    pub(crate) fn nonnegative(self, name: &'static str) -> Result<f64, Error> {
         let value = self.validate(name)?;
-        if value < 0.0 {
+        if value < 0.0
+            || matches!(self.provenance, Provenance::AssumedInterval { lower, .. } if lower < 0.0)
+        {
             return Err(Error::InvalidParameter(name));
         }
         Ok(value)
@@ -270,12 +274,14 @@ impl Mechanics {
             for coordinate in vertex {
                 coordinate.validate("body vertex")?;
             }
-            if !(r + vertex[2].value).is_finite() {
+            if !(r + vertex[0].value.hypot(vertex[2].value)).is_finite() {
                 return Err(Error::InvalidGeometry);
             }
         }
         if let Some(guard) = parameters.pitch_guard_rad {
-            if guard.positive("pitch guard")? > std::f64::consts::PI {
+            if guard.positive("pitch guard")? > std::f64::consts::PI
+                || matches!(guard.provenance, Provenance::AssumedInterval { upper, .. } if upper > std::f64::consts::PI)
+            {
                 return Err(Error::InvalidParameter("pitch guard"));
             }
         }

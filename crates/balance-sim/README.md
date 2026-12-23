@@ -66,3 +66,16 @@ three embedded crates, including the former RISC-V checks/builds and Xtensa
 builds. No dependency or change to their production sources is introduced.
 
 No motor operation is authorized.
+
+### Configuration bounds (SIM-02 O-2)
+
+Physical sign constraints apply to both the selected quantity and every
+value in its assumed interval. The pitch guard interval also stays within
+(0, pi]. An envelope must supply at least one finite vertex with representable
+radial extent. A point or line is permitted as an explicit contact probe, not
+a physical body reconstruction; the frozen contract does not impose a
+minimum hull dimension. A body below ground at a particular pose is an
+invalid initial state, not necessarily invalid body-fixed geometry.
+Subnormal scales can lose significant relative accuracy; construction is
+not an accuracy guarantee at arbitrary physical scales. Use normal,
+well-scaled SI configurations for trajectory work.

@@ -445,3 +445,51 @@ fn rejects_nonfinite_state_loads_and_runtime_overflow() {
         Err(Error::NonfiniteCalculation)
     );
 }
+
+#[test]
+fn interval_bounds_obey_physical_domain() {
+    let mut params = f1();
+    params.body_mass_kg.provenance = Provenance::AssumedInterval {
+        lower: -1.0,
+        upper: 3.0,
+    };
+    assert!(matches!(
+        Mechanics::new(params),
+        Err(Error::InvalidParameter("body mass"))
+    ));
+    let mut params = f1();
+    params.static_friction.provenance = Provenance::AssumedInterval {
+        lower: -0.1,
+        upper: 2.0,
+    };
+    assert!(matches!(
+        Mechanics::new(params),
+        Err(Error::InvalidParameter("friction"))
+    ));
+    let mut params = f1();
+    params.pitch_guard_rad.as_mut().unwrap().provenance = Provenance::AssumedInterval {
+        lower: 0.1,
+        upper: 4.0,
+    };
+    assert!(matches!(
+        Mechanics::new(params),
+        Err(Error::InvalidParameter("pitch guard"))
+    ));
+    let mut params = f1();
+    params.body_vertices_m = vec![[q(f64::MAX), q(0.0), q(f64::MAX)]];
+    assert!(matches!(
+        Mechanics::new(params),
+        Err(Error::InvalidGeometry)
+    ));
+}
+
+#[test]
+fn point_envelope_is_explicitly_a_contact_probe() {
+    let mut params = f1();
+    params.body_vertices_m = vec![[q(0.0), q(0.0), q(-0.06)]];
+    let model = Mechanics::new(params).unwrap();
+    assert!(matches!(
+        model.validate_initial(State::default(), Loads::default()),
+        Err(Error::UnsupportedInitialState(_))
+    ));
+}
