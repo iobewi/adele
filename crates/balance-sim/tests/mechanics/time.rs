@@ -568,7 +568,11 @@ fn slewed_drive_has_no_instantaneous_rate_jump() {
         .unwrap();
     assert_eq!(report.step_edges, 0);
     assert!(report.termination.is_none());
-    near(drive.rate_steps_s() * motor.step_increment_rad(), 0.02, 1e-10);
+    near(
+        drive.rate_steps_s() * motor.step_increment_rad(),
+        0.02,
+        1e-10,
+    );
     // Relative damping reacts to the *gradually* moving field before
     // the first discrete phase increment.
     assert!(report.state.velocity_m_s > 0.0);
@@ -593,11 +597,17 @@ fn a2_continuous_phase_unloaded_rotor_ramp() {
     for sign in [-1.0, 1.0] {
         let derivative = |t: f64, y: [f64; 2]| {
             let (position, rate) = field(t);
-            let sample = motor.evaluate(Command {
-                enabled: true,
-                position_rad: sign * position,
-                rate_rad_s: sign * rate,
-            }, y[0], y[1]).unwrap();
+            let sample = motor
+                .evaluate(
+                    Command {
+                        enabled: true,
+                        position_rad: sign * position,
+                        rate_rad_s: sign * rate,
+                    },
+                    y[0],
+                    y[1],
+                )
+                .unwrap();
             assert_eq!(sample.phase.well, 0.0);
             [y[1], sample.transmitted_nm / inertia]
         };
@@ -612,12 +622,20 @@ fn a2_continuous_phase_unloaded_rotor_ramp() {
             let d = derivative(t + h, std::array::from_fn(|i| y[i] + h * c[i]));
             y = std::array::from_fn(|i| y[i] + h * (a[i] + 2.0 * b[i] + 2.0 * c[i] + d[i]) / 6.0);
             let (position, rate) = field(f64::from(k + 1) * h);
-            let sample = motor.evaluate(Command {
-                enabled: true,
-                position_rad: sign * position,
-                rate_rad_s: sign * rate,
-            }, y[0], y[1]).unwrap();
-            tracker.observe(u64::try_from(k + 1).unwrap() * 100_000, sample.phase).unwrap();
+            let sample = motor
+                .evaluate(
+                    Command {
+                        enabled: true,
+                        position_rad: sign * position,
+                        rate_rad_s: sign * rate,
+                    },
+                    y[0],
+                    y[1],
+                )
+                .unwrap();
+            tracker
+                .observe(u64::try_from(k + 1).unwrap() * 100_000, sample.phase)
+                .unwrap();
         }
         assert!(!tracker.latched_loss());
         near(y[1], sign * 20.0, 0.1);

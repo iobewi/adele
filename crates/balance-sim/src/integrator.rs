@@ -263,7 +263,14 @@ pub(crate) fn advance_rate_ramp(
 ) -> Result<Advance, Error> {
     let duration = end_ns.checked_sub(start_ns).ok_or(Error::TimeRegression)? as f64;
     let plant_at = |elapsed: f64| {
-        if let Plant::Steppers { model, motors, mut commands, loads, yaw } = plant {
+        if let Plant::Steppers {
+            model,
+            motors,
+            mut commands,
+            loads,
+            yaw,
+        } = plant
+        {
             if duration > 0.0 && elapsed > 0.0 {
                 for command in &mut commands {
                     if command.rate_rad_s == end_rate_rad_s {
@@ -277,7 +284,13 @@ pub(crate) fn advance_rate_ramp(
                     };
                 }
             }
-            Plant::Steppers { model, motors, commands, loads, yaw }
+            Plant::Steppers {
+                model,
+                motors,
+                commands,
+                loads,
+                yaw,
+            }
         } else {
             plant
         }

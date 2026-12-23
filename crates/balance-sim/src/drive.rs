@@ -1,10 +1,10 @@
 //! Causal common-mode STEP/plant execution, with constant-rate or slewed
 //! authorization. Controller transport and ideal/jam constraints are separate.
 use crate::clock::{self, PulseClock, StepEdge, Synchronism};
-use crate::slew::SlewClock;
 use crate::integrator::{self, Limits, Plant, Point, Termination};
 use crate::mechanics::{Mechanics, State};
 use crate::motor::{self, ExternalLoads, Motor, PulsePhase, YawConstraint};
+use crate::slew::SlewClock;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Error {

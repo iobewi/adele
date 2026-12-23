@@ -23,9 +23,7 @@ impl SlewClock {
     /// Acceleration is rounded down to a microstep/s² quantum so the
     /// configured bound is never intentionally exceeded.
     pub fn new(time_ns: u64, max_steps_s: i32, acceleration_steps_s2: f64) -> Result<Self, Error> {
-        if !(1..=15_000).contains(&max_steps_s)
-            || !(1e-6..=1e9).contains(&acceleration_steps_s2)
-        {
+        if !(1..=15_000).contains(&max_steps_s) || !(1e-6..=1e9).contains(&acceleration_steps_s2) {
             return Err(Error::InvalidRate);
         }
         Ok(Self {
@@ -123,13 +121,20 @@ impl SlewClock {
             let per_tick = 2 * self.rate.abs();
             ((needed + per_tick - 1) / per_tick) as u64
         };
-        Ok(Some(self.time_ns.checked_add(ticks).ok_or(Error::Overflow)?))
+        Ok(Some(
+            self.time_ns.checked_add(ticks).ok_or(Error::Overflow)?,
+        ))
     }
 
     /// Rate at the end of a proposed segment, without consuming phase.
     pub fn segment_end_rate(&self, time_ns: u64) -> Result<f64, Error> {
-        let ticks = time_ns.checked_sub(self.time_ns).ok_or(Error::TimeRegression)?;
-        if self.next_boundary_ns()?.is_some_and(|boundary| time_ns > boundary) {
+        let ticks = time_ns
+            .checked_sub(self.time_ns)
+            .ok_or(Error::TimeRegression)?;
+        if self
+            .next_boundary_ns()?
+            .is_some_and(|boundary| time_ns > boundary)
+        {
             return Err(Error::SkippedEdge);
         }
         Ok(self.rate_after(ticks) as f64 / RATE_SCALE as f64)
@@ -140,13 +145,22 @@ impl SlewClock {
     pub fn advance_to(&mut self, time_ns: u64) -> Result<Option<StepEdge>, Error> {
         self.segment_end_rate(time_ns)?;
         let ticks = time_ns - self.time_ns;
-        let mut remainder = self.remainder.checked_add(self.area(ticks)).ok_or(Error::Overflow)?;
+        let mut remainder = self
+            .remainder
+            .checked_add(self.area(ticks))
+            .ok_or(Error::Overflow)?;
         let mut count = self.count;
         let event = if remainder.abs() >= PHASE_SCALE {
             let direction = remainder.signum() as i8;
-            count = count.checked_add(i64::from(direction)).ok_or(Error::Overflow)?;
+            count = count
+                .checked_add(i64::from(direction))
+                .ok_or(Error::Overflow)?;
             remainder -= i128::from(direction) * PHASE_SCALE;
-            Some(StepEdge { time_ns, direction, count })
+            Some(StepEdge {
+                time_ns,
+                direction,
+                count,
+            })
         } else {
             None
         };
