@@ -134,9 +134,7 @@ impl Plant<'_> {
                 let region = if let (Mode::Jam { motor, command, .. }, Some(wheels)) =
                     (mode, sample.motors)
                 {
-                    Some(wheels.map(|wheel| {
-                        motor.event_region(command, 0.0, wheel)
-                    }))
+                    Some(wheels.map(|wheel| motor.event_region(command, 0.0, wheel)))
                 } else {
                     None
                 };
@@ -205,7 +203,12 @@ fn derivative(s: State, p: Point) -> Vector {
     // The external anchor imposes exactly zero axle motion; its computed
     // acceleration has already passed the numerical constraint residual.
     if matches!(p.reaction, Some(Reaction::AnchorForceN(_))) {
-        return [0.0, s.pitch_rate_rad_s, 0.0, p.mechanics.pitch_acceleration_rad_s2];
+        return [
+            0.0,
+            s.pitch_rate_rad_s,
+            0.0,
+            p.mechanics.pitch_acceleration_rad_s2,
+        ];
     }
     [
         s.velocity_m_s,

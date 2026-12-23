@@ -661,29 +661,45 @@ fn anchor_reaction_matches_fixed_pivot_and_preserves_axle_position() {
     let point = mode.evaluate(&model, initial).unwrap();
     let (sin, cos) = initial.pitch_rad.sin_cos();
     let tdd = (2.0 * 9.80665 * 0.15 * sin - 0.04 - 0.02) / 0.075;
-    let force = 0.3 * cos * tdd - 0.02 / 0.05 - 0.3
-        - 0.3 * sin * initial.pitch_rate_rad_s.powi(2);
+    let force = 0.3 * cos * tdd - 0.02 / 0.05 - 0.3 - 0.3 * sin * initial.pitch_rate_rad_s.powi(2);
     let Reaction::AnchorForceN(actual) = point.reaction else {
         panic!("missing anchor force");
     };
     near(actual, force, 1e-12);
     near(point.mechanics.pitch_acceleration_rad_s2, tdd, 1e-12);
     near(point.mechanics.axle_acceleration_m_s2, 0.0, 1e-12);
-    near(point.power_w, (loads.body_moment_nm - loads.motor_torque_nm)
-        * initial.pitch_rate_rad_s, 1e-12);
+    near(
+        point.power_w,
+        (loads.body_moment_nm - loads.motor_torque_nm) * initial.pitch_rate_rad_s,
+        1e-12,
+    );
     let report = advance(
-        Plant::Constrained { model: &model, mode },
+        Plant::Constrained {
+            model: &model,
+            mode,
+        },
         initial,
         0,
         50_000_000,
         limits(100_000),
-    ).unwrap();
+    )
+    .unwrap();
     assert!(report.termination.is_none());
     assert_eq!(report.state.position_m, initial.position_m);
     assert_eq!(report.state.velocity_m_s, 0.0);
-    near(report.sample.energy_j - point.energy_j, report.work_j, 1e-10);
+    near(
+        report.sample.energy_j - point.energy_j,
+        report.work_j,
+        1e-10,
+    );
     assert_eq!(
-        mode.evaluate(&model, State { velocity_m_s: 0.1, ..initial }),
+        mode.evaluate(
+            &model,
+            State {
+                velocity_m_s: 0.1,
+                ..initial
+            }
+        ),
         Err(balance_sim::constraint::Error::IncompatibleVelocity)
     );
 }
@@ -708,7 +724,10 @@ fn jam_is_relative_rotation_not_fixed_axle_and_reaction_does_no_work() {
         let mode = Mode::Jam {
             motor: &motor,
             command,
-            loads: ExternalLoads { axle_force_n: sign * 0.1, body_moment_nm: sign * 0.02 },
+            loads: ExternalLoads {
+                axle_force_n: sign * 0.1,
+                body_moment_nm: sign * 0.02,
+            },
         };
         let p = mode.evaluate(&model, initial).unwrap();
         let b = 0.3 * initial.pitch_rad.cos();
@@ -723,8 +742,22 @@ fn jam_is_relative_rotation_not_fixed_axle_and_reaction_does_no_work() {
         near(actual, expected, 1e-12);
         near(p.mechanics.pitch_acceleration_rad_s2, tdd, 1e-12);
         near(p.mechanics.axle_acceleration_m_s2, 0.05 * tdd, 1e-12);
-        near(p.power_w, sign * 0.1 * initial.velocity_m_s + sign * 0.02 * initial.pitch_rate_rad_s, 1e-12);
-        let report = advance(Plant::Constrained { model: &model, mode }, initial, 0, 50_000_000, limits(100_000)).unwrap();
+        near(
+            p.power_w,
+            sign * 0.1 * initial.velocity_m_s + sign * 0.02 * initial.pitch_rate_rad_s,
+            1e-12,
+        );
+        let report = advance(
+            Plant::Constrained {
+                model: &model,
+                mode,
+            },
+            initial,
+            0,
+            50_000_000,
+            limits(100_000),
+        )
+        .unwrap();
         assert!(report.termination.is_none());
         assert_ne!(report.state.position_m, initial.position_m);
         near(report.sample.mechanics.rotor_angle_rad, 0.0, 1e-12);
@@ -751,17 +784,35 @@ fn ideal_speed_constraint_matches_reduced_equation_and_ramp() {
         let p = mode.evaluate(&model, initial).unwrap();
         let tdd = -0.02225 / 0.11225 * sign;
         let expected = 0.05 * (2.9 * 0.05 * (tdd + sign) + 0.3 * tdd) / 2.0;
-        let Reaction::IdealTorque { per_wheel_nm, available_nm } = p.reaction else {
+        let Reaction::IdealTorque {
+            per_wheel_nm,
+            available_nm,
+        } = p.reaction
+        else {
             panic!("missing ideal effort");
         };
         near(per_wheel_nm, expected, 1e-12);
         near(available_nm, 0.3, 1e-12);
         near(p.mechanics.pitch_acceleration_rad_s2, tdd, 1e-12);
         assert!(p.motors.is_none());
-        let report = advance(Plant::Constrained { model: &model, mode }, initial, 0, 20_000_000, limits(100_000)).unwrap();
+        let report = advance(
+            Plant::Constrained {
+                model: &model,
+                mode,
+            },
+            initial,
+            0,
+            20_000_000,
+            limits(100_000),
+        )
+        .unwrap();
         assert!(report.termination.is_none());
         near(report.sample.mechanics.rotor_rate_rad_s, 0.02 * sign, 1e-12);
-        near(report.sample.mechanics.rotor_angle_rad, 0.5 * 0.02_f64.powi(2) * sign, 1e-12);
+        near(
+            report.sample.mechanics.rotor_angle_rad,
+            0.5 * 0.02_f64.powi(2) * sign,
+            1e-12,
+        );
         near(report.sample.energy_j - p.energy_j, report.work_j, 1e-10);
     }
 }
@@ -772,23 +823,58 @@ fn ideal_rejects_impossible_torque_speed_acceleration_and_disabled() {
     let model = Mechanics::new(f1()).unwrap();
     let motor = motor();
     let mode = |enabled, rate_rad_s, acceleration_rad_s2, moment| Mode::Ideal {
-        motor: &motor, enabled, rate_rad_s, acceleration_rad_s2,
+        motor: &motor,
+        enabled,
+        rate_rad_s,
+        acceleration_rad_s2,
         slew_limit_rad_s2: 20.0,
-        loads: ExternalLoads { body_moment_nm: moment, ..ExternalLoads::default() },
+        loads: ExternalLoads {
+            body_moment_nm: moment,
+            ..ExternalLoads::default()
+        },
     };
     let state = State::default();
-    assert_eq!(mode(false, 0.0, 0.0, 0.0).evaluate(&model, state), Err(ConstraintError::DisabledIdeal));
-    assert_eq!(mode(true, 0.0, 20.01, 0.0).evaluate(&model, state), Err(ConstraintError::IncompatibleAcceleration));
-    assert_eq!(mode(true, 1.0, 0.0, 0.0).evaluate(&model, state), Err(ConstraintError::IncompatibleVelocity));
-    let state_fast = State { velocity_m_s: 31.0 * 0.05, ..state };
-    assert_eq!(mode(true, 31.0, 0.0, 0.0).evaluate(&model, state_fast), Err(ConstraintError::InvalidDemand));
+    assert_eq!(
+        mode(false, 0.0, 0.0, 0.0).evaluate(&model, state),
+        Err(ConstraintError::DisabledIdeal)
+    );
+    assert_eq!(
+        mode(true, 0.0, 20.01, 0.0).evaluate(&model, state),
+        Err(ConstraintError::IncompatibleAcceleration)
+    );
+    assert_eq!(
+        mode(true, 1.0, 0.0, 0.0).evaluate(&model, state),
+        Err(ConstraintError::IncompatibleVelocity)
+    );
+    let state_fast = State {
+        velocity_m_s: 31.0 * 0.05,
+        ..state
+    };
+    assert_eq!(
+        mode(true, 31.0, 0.0, 0.0).evaluate(&model, state_fast),
+        Err(ConstraintError::InvalidDemand)
+    );
     for sign in [-1.0, 1.0] {
         let mode = mode(true, 0.0, 0.0, sign * 10.0);
         let result = mode.evaluate(&model, state);
-        assert!(matches!(result, Err(ConstraintError::IncompatibleTorque { .. })));
         assert!(matches!(
-            advance(Plant::Constrained { model: &model, mode }, state, 0, 100_000, limits(100_000)),
-            Err(Error::Constraint(ConstraintError::IncompatibleTorque { .. }))
+            result,
+            Err(ConstraintError::IncompatibleTorque { .. })
+        ));
+        assert!(matches!(
+            advance(
+                Plant::Constrained {
+                    model: &model,
+                    mode
+                },
+                state,
+                0,
+                100_000,
+                limits(100_000)
+            ),
+            Err(Error::Constraint(
+                ConstraintError::IncompatibleTorque { .. }
+            ))
         ));
     }
 }

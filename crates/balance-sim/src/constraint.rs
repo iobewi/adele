@@ -46,7 +46,11 @@ pub enum Mode<'a> {
     /// An independent external axle fixture, not a brake on relative rotor motion.
     Anchored { loads: Loads },
     /// Relative rotor is mechanically immobilized by an external reaction pair.
-    Jam { motor: &'a Motor, command: Command, loads: ExternalLoads },
+    Jam {
+        motor: &'a Motor,
+        command: Command,
+        loads: ExternalLoads,
+    },
     /// Ideal field speed is imposed only when the required electromagnetic
     /// torque, rate and acceleration are feasible. No dynamic phase is implied.
     Ideal {
@@ -66,7 +70,10 @@ pub enum Reaction {
     /// Sum of the two applied fixture reaction torques (wheel/body pairs).
     JamTorqueNm(f64),
     /// Electromagnetic torque per wheel, excluding passive detent and friction.
-    IdealTorque { per_wheel_nm: f64, available_nm: f64 },
+    IdealTorque {
+        per_wheel_nm: f64,
+        available_nm: f64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,7 +102,8 @@ fn compliance(sample: Evaluation, j: [f64; 2]) -> Result<f64, Error> {
 }
 
 fn close(actual: f64, expected: f64) -> bool {
-    actual.is_finite() && expected.is_finite()
+    actual.is_finite()
+        && expected.is_finite()
         && (actual - expected).abs() <= RESIDUAL_LIMIT * actual.abs().max(expected.abs()).max(1.0)
 }
 
@@ -103,11 +111,7 @@ fn coordinate_acceleration(sample: Evaluation, j: [f64; 2]) -> f64 {
     j[0] * sample.axle_acceleration_m_s2 + j[1] * sample.pitch_acceleration_rad_s2
 }
 
-fn reaction(
-    sample: Evaluation,
-    j: [f64; 2],
-    acceleration: f64,
-) -> Result<f64, Error> {
+fn reaction(sample: Evaluation, j: [f64; 2], acceleration: f64) -> Result<f64, Error> {
     let value = (acceleration - coordinate_acceleration(sample, j)) / compliance(sample, j)?;
     if !value.is_finite() {
         return Err(Error::NumericalResidual);
@@ -118,7 +122,12 @@ fn reaction(
 impl Mode<'_> {
     /// Evaluate the prescribed rate at an RK stage, not a future request.
     pub(crate) fn at_elapsed(mut self, seconds: f64) -> Self {
-        if let Self::Ideal { rate_rad_s, acceleration_rad_s2, .. } = &mut self {
+        if let Self::Ideal {
+            rate_rad_s,
+            acceleration_rad_s2,
+            ..
+        } = &mut self
+        {
             *rate_rad_s += *acceleration_rad_s2 * seconds;
         }
         self
@@ -143,9 +152,19 @@ impl Mode<'_> {
                 if !close(sample.axle_acceleration_m_s2, 0.0) {
                     return Err(Error::NumericalResidual);
                 }
-                (sample, sample.energy_j, sample.power_w, None, Reaction::AnchorForceN(force))
+                (
+                    sample,
+                    sample.energy_j,
+                    sample.power_w,
+                    None,
+                    Reaction::AnchorForceN(force),
+                )
             }
-            Self::Jam { motor, command, loads } => {
+            Self::Jam {
+                motor,
+                command,
+                loads,
+            } => {
                 if !close(rate, 0.0) {
                     return Err(Error::IncompatibleVelocity);
                 }
@@ -164,16 +183,30 @@ impl Mode<'_> {
                 if !close(coordinate_acceleration(sample, relative), 0.0) {
                     return Err(Error::NumericalResidual);
                 }
-                (sample, sample.energy_j + 2.0 * wheel.detent_energy_j,
+                (
+                    sample,
+                    sample.energy_j + 2.0 * wheel.detent_energy_j,
                     sample.power_w - 2.0 * wheel.detent_nm * rate,
-                    Some([wheel; 2]), Reaction::JamTorqueNm(torque))
+                    Some([wheel; 2]),
+                    Reaction::JamTorqueNm(torque),
+                )
             }
-            Self::Ideal { motor, enabled, rate_rad_s, acceleration_rad_s2, slew_limit_rad_s2, loads } => {
+            Self::Ideal {
+                motor,
+                enabled,
+                rate_rad_s,
+                acceleration_rad_s2,
+                slew_limit_rad_s2,
+                loads,
+            } => {
                 if !enabled {
                     return Err(Error::DisabledIdeal);
                 }
-                if !rate_rad_s.is_finite() || !acceleration_rad_s2.is_finite()
-                    || !slew_limit_rad_s2.is_finite() || slew_limit_rad_s2 <= 0.0 {
+                if !rate_rad_s.is_finite()
+                    || !acceleration_rad_s2.is_finite()
+                    || !slew_limit_rad_s2.is_finite()
+                    || slew_limit_rad_s2 <= 0.0
+                {
                     return Err(Error::InvalidDemand);
                 }
                 if acceleration_rad_s2.abs() > slew_limit_rad_s2 {
@@ -187,11 +220,15 @@ impl Mode<'_> {
                 }
                 // Query the instantaneous envelopes and passive terms only.
                 // This ephemeral probe is not a dynamic field phase or a reset.
-                let wheel = motor.evaluate(Command {
-                    enabled: true,
-                    position_rad: angle,
-                    rate_rad_s,
-                }, angle, rate)?;
+                let wheel = motor.evaluate(
+                    Command {
+                        enabled: true,
+                        position_rad: angle,
+                        rate_rad_s,
+                    },
+                    angle,
+                    rate,
+                )?;
                 if !wheel.rotor_in_domain || !wheel.command_in_domain {
                     return Err(Error::OutsideEnvelope);
                 }
@@ -204,22 +241,41 @@ impl Mode<'_> {
                 let torque = reaction(base, relative, acceleration_rad_s2)?;
                 let per_wheel = torque / 2.0;
                 if per_wheel.abs() > wheel.available_nm {
-                    return Err(Error::IncompatibleTorque { required_nm: per_wheel, available_nm: wheel.available_nm });
+                    return Err(Error::IncompatibleTorque {
+                        required_nm: per_wheel,
+                        available_nm: wheel.available_nm,
+                    });
                 }
                 loads.motor_torque_nm += torque;
                 let sample = model.evaluate(state, loads)?;
-                if !close(coordinate_acceleration(sample, relative), acceleration_rad_s2) {
+                if !close(
+                    coordinate_acceleration(sample, relative),
+                    acceleration_rad_s2,
+                ) {
                     return Err(Error::NumericalResidual);
                 }
-                (sample, sample.energy_j + 2.0 * wheel.detent_energy_j,
+                (
+                    sample,
+                    sample.energy_j + 2.0 * wheel.detent_energy_j,
                     sample.power_w - 2.0 * wheel.detent_nm * rate,
-                    None, Reaction::IdealTorque { per_wheel_nm: per_wheel, available_nm: wheel.available_nm })
+                    None,
+                    Reaction::IdealTorque {
+                        per_wheel_nm: per_wheel,
+                        available_nm: wheel.available_nm,
+                    },
+                )
             }
         };
         if !energy.is_finite() || !power.is_finite() {
             return Err(Error::NumericalResidual);
         }
-        Ok(ResultPoint { mechanics: sample, energy_j: energy, power_w: power, motors, reaction: diagnostic })
+        Ok(ResultPoint {
+            mechanics: sample,
+            energy_j: energy,
+            power_w: power,
+            motors,
+            reaction: diagnostic,
+        })
     }
 }
 
@@ -235,7 +291,11 @@ pub struct JamMonitor {
 
 impl JamMonitor {
     pub const fn new(time_ns: u64) -> Self {
-        Self { time_ns, since_ns: None, latched: false }
+        Self {
+            time_ns,
+            since_ns: None,
+            latched: false,
+        }
     }
 
     pub const fn mismatch(&self) -> bool {
@@ -246,17 +306,26 @@ impl JamMonitor {
         if self.latched {
             return Ok(None);
         }
-        self.since_ns.map(|t| t.checked_add(MISMATCH_NS).ok_or(clock::Error::Overflow)).transpose()
+        self.since_ns
+            .map(|t| t.checked_add(MISMATCH_NS).ok_or(clock::Error::Overflow))
+            .transpose()
     }
 
-    pub fn observe(&mut self, time_ns: u64, command_rate: f64, rotor_rate: f64) -> Result<(), clock::Error> {
+    pub fn observe(
+        &mut self,
+        time_ns: u64,
+        command_rate: f64,
+        rotor_rate: f64,
+    ) -> Result<(), clock::Error> {
         if time_ns < self.time_ns {
             return Err(clock::Error::TimeRegression);
         }
         if !command_rate.is_finite() || !rotor_rate.is_finite() {
             return Err(clock::Error::InvalidRate);
         }
-        self.latched |= self.deadline_ns()?.is_some_and(|deadline| time_ns >= deadline);
+        self.latched |= self
+            .deadline_ns()?
+            .is_some_and(|deadline| time_ns >= deadline);
         self.since_ns = if command_rate.abs() >= 1.0 && rotor_rate.abs() < 0.01 {
             self.since_ns.or(Some(time_ns))
         } else {
