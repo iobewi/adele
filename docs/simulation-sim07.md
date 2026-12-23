@@ -71,8 +71,13 @@ recorded in `sim07-modal-exploratory.json`. This freeze enables exploratory
 held-out characterization; it does not yet establish the required qualified
 modal proof, nor does low measured translation confer position control.
 
-The `sim07-validation` CI job builds a freeze manifest from these committed
-gains and the exact code/evidence hashes before running any held-out angle.
+The training and held-out campaigns are executed by the independent qualifier
+in the maintainer's local environment, not by automatic CI. The qualifier
+reproduces the training evidence and modal analysis independently, records
+the exact source commit and SHA-256 evidence hashes in an external freeze
+manifest, and runs the held-out campaign without retuning. Committed gains
+and earlier CI campaign results remain exploratory evidence, not qualification.
+CI retains its regular builds, regression tests and mutation checks.
 
 Limit metrics are duration counters in nanoseconds: requested speed-bound
 occupancy, causal slew-bound occupancy between calendar knots, and
