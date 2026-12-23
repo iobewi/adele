@@ -93,8 +93,9 @@ identification or hardware operation is included.
   infeasible demand instead of clipping the reaction or forcing speed.
   No synthetic dynamic phase is emitted, advanced or resynchronized.
   An infeasible intermediate stage produces a transactional integration
-  error, not a purported feasible trajectory; exact feasibility event
-  localization remains open.
+  error, not a purported feasible trajectory. SIM-04e adds a one-tick
+  diagnostic bracket for observed torque/envelope loss, without committing
+  a post-infeasibility state.
 - All three use the existing contact classifier. The separate anchor
   fixture is not a contact model for the hanging pendulum N2.
 - Analytic F1 projected equations independently check signs, reaction,
@@ -164,7 +165,7 @@ identification or hardware operation is included.
 
 - Independently demonstrate the M3/M5 event roots, N1 nonsmooth accuracy,
   remaining stiffness/high-rate stress and N2 separate hanging pendulum,
-  full independent constraint qualification and feasibility event roots,
+  full independent constraint qualification including feasibility event roots,
   full dynamic A2 and independent slew-rate qualification, timed warning
   transitions and exact persistence event emission, complete independent
   T1 scheduler qualification (production callback deferred to SIM-06).
@@ -187,3 +188,46 @@ identification or hardware operation is included.
 Do not mark SIM-04, full A1/A2, M3-M5, N1/N2 or T1 qualified until all
 applicable contract tests and independent qualification are complete.
 PR #8 remains Draft; no SIM-05 or merge.
+
+
+## Independent SIM-04 qualification mandate
+
+Qualify the exact PR #8 head and tree, not an earlier green candidate.
+Use the frozen SIM-01-R2 design, SIM-02 and SIM-03-R1 accepted baselines.
+Do not modify the candidate or use hardware. Keep PR Draft and do not
+merge or enter SIM-05. Report PASS/FAIL/BLOCKED per control and preserve
+replayable evidence separately from user-facing documentation.
+
+1. Integrity, exact Git identity and all prior test names (230 at SIM-04d;
+   historical embedded 178). Check unchanged embedded crate trees and
+   frozen design and qualified mechanical/motor algebra.
+2. M1/M2 differential replay, independent mass solve, power, energy and
+   momentum; include numerical residual/overflow, both contact directions,
+   equality and asymmetric envelope cases.
+3. M3/M4/M5: independent nonlinear trajectories/first roots, fixed-pivot
+   oracle, supported boundary sample and diagnostic invalid side, mirror,
+   energy/work; compare contractual tolerances including first-event time.
+4. N1/N2: independent converged higher-order solver across smooth and
+   nonsmooth cases; stiffness and high-rate classification, refused
+   unresolved crossings, separate hanging pendulum 60 s. Challenge
+   sampled-stage event guard with crossing-and-return; do not waive
+   unsampled cases or claim a mathematical proof not demonstrated.
+5. A1: independently reproduce exact STEP counts, signed reversals and
+   enable/disable, slew knots, command-phase travel and tick rounding.
+   A2: continuous unloaded rotor ramp, passive work, jam, ideal feasibility,
+   strict warning and half-open well, 10 ms persistence, reset and
+   no retroactive pulse. Include SIM-03-R1 represented-boundary erratum.
+6. T1 scheduler: 10000 periods per frequency, integer ns/floored us,
+   latency, serialization, invalid/missing/dropped samples and exact age,
+   gyro and deadline boundaries; expiry mid-call, transport/STEP ties,
+   no renewal or resurrection. The actual production adapter and IMU
+   remain SIM-06/SIM-05 respectively, not implicitly qualified.
+7. Replay temporary mutations from the exact archived SIM-02 O-4 (18
+   distinct non-equivalent plus two justified equivalent) and SIM-03/R1
+   m-1 campaigns; identify all survivors, independently justify
+   equivalence, compare with the developer reconstructed campaign and
+   add temporal mutants. Do not equate representative patch counts
+   with exact independent replay. Missing archive is BLOCKED, not PASS.
+8. Rustfmt, Clippy strict debug/release, debug/release workspace tests,
+   strict Rustdoc, RISC-V and Xtensa builds, exact GitHub CI; report
+   numerical maxima and all residual observations versus frozen limits.

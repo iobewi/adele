@@ -419,8 +419,10 @@ fn advance_with<'a>(
             let elapsed = (result.time_ns - start_ns) as f64;
             let trial = match rk4(&plant_at, result.state, result.sample, elapsed, dt) {
                 Ok(trial) => trial,
-                Err(Error::Constraint(error @ (constraint::Error::IncompatibleTorque { .. }
-                    | constraint::Error::OutsideEnvelope))) => {
+                Err(Error::Constraint(
+                    error @ (constraint::Error::IncompatibleTorque { .. }
+                    | constraint::Error::OutsideEnvelope),
+                )) => {
                     if dt > 1 {
                         dt /= 2;
                         continue;

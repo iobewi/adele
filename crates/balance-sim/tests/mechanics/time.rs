@@ -1231,26 +1231,42 @@ fn ideal_torque_feasibility_boundary_is_bracketed_not_clipped() {
     use balance_sim::constraint::{Error as ConstraintError, Mode};
     let model = Mechanics::new(f1()).unwrap();
     let mut params = motor().parameters().clone();
-    let curve = || TorqueCurve::new(vec![
-        Knot { speed_rad_s: q(0.0), torque_nm: q(0.3) },
-        Knot { speed_rad_s: q(0.02), torque_nm: q(0.0) },
-    ]).unwrap();
+    let curve = || {
+        TorqueCurve::new(vec![
+            Knot {
+                speed_rad_s: q(0.0),
+                torque_nm: q(0.3),
+            },
+            Knot {
+                speed_rad_s: q(0.02),
+                torque_nm: q(0.0),
+            },
+        ])
+        .unwrap()
+    };
     params.rotor_curve = curve();
     params.command_curve = curve();
     let motor = Motor::new(params).unwrap();
     let mode = Mode::Ideal {
-        motor: &motor, enabled: true, rate_rad_s: 0.0, acceleration_rad_s2: 1.0,
-        slew_limit_rad_s2: 20.0, loads: ExternalLoads::default(),
+        motor: &motor,
+        enabled: true,
+        rate_rad_s: 0.0,
+        acceleration_rad_s2: 1.0,
+        slew_limit_rad_s2: 20.0,
+        loads: ExternalLoads::default(),
     };
     let initial = State::default();
-    let plant = Plant::Constrained { model: &model, mode };
+    let plant = Plant::Constrained {
+        model: &model,
+        mode,
+    };
     // Independent scalar reduced equation, eliminate reaction torque.
     let derivative = |theta: f64, omega: f64| {
         let b = 0.3 * theta.cos();
         let hx = 0.3 * theta.sin() * omega * omega;
         let ht = 2.941995 * theta.sin();
-        let tdd = (0.05 * hx + ht - 0.05 * (2.9 * 0.05 + b)) /
-            (2.9 * 0.05_f64.powi(2) + 2.0 * b * 0.05 + 0.075);
+        let tdd = (0.05 * hx + ht - 0.05 * (2.9 * 0.05 + b))
+            / (2.9 * 0.05_f64.powi(2) + 2.0 * b * 0.05 + 0.075);
         let torque = 0.05 * (2.9 * 0.05 * (tdd + 1.0) + b * tdd - hx) / 2.0;
         (tdd, torque)
     };
@@ -1273,13 +1289,54 @@ fn ideal_torque_feasibility_boundary_is_bracketed_not_clipped() {
     }
     let root = root.expect("reference feasibility boundary");
     let err = advance(plant, initial, 0, 30_000_000, limits(100_000)).unwrap_err();
-    let Error::ConstraintEvent { last_supported_ns, first_infeasible_ns, error: ConstraintError::IncompatibleTorque { required_nm, available_nm } } = err else {
+    let Error::ConstraintEvent {
+        last_supported_ns,
+        first_infeasible_ns,
+        error:
+            ConstraintError::IncompatibleTorque {
+                required_nm,
+                available_nm,
+            },
+    } = err
+    else {
         panic!("unexpected failure: {err:?}");
     };
     assert_eq!(last_supported_ns + 1, first_infeasible_ns);
-    assert!(first_infeasible_ns.abs_diff(root) <= 1000, "root={root}, actual={first_infeasible_ns}");
+    assert!(
+        first_infeasible_ns.abs_diff(root) <= 1000,
+        "root={root}, actual={first_infeasible_ns}"
+    );
     assert!(required_nm.abs() > available_nm);
     let supported = advance(plant, initial, 0, last_supported_ns, limits(100_000)).unwrap();
     assert!(supported.termination.is_none());
     println!("ideal constraint root: actual={first_infeasible_ns}, reference={root}");
+}
+
+#[test]
+fn high_rate_step_stress_executes_exact_edges_and_reports_loss() {
+    let model = Mechanics::new(f1()).unwrap();
+    let motor = motor();
+    for sign in [-1, 1] {
+        let mut drive =
+            balance_sim::drive::Drive::synchronized(&model, &motor, State::default(), 0, 15_000)
+                .unwrap();
+        assert!(!drive.authorize(true, sign * 15_000).unwrap());
+        let run = drive
+            .advance_to(
+                &model,
+                &motor,
+                3_000_000,
+                ExternalLoads::default(),
+                limits(100_000),
+            )
+            .unwrap();
+        assert!(run.termination.is_none());
+        assert_eq!(run.step_edges, 45);
+        assert_eq!(drive.count(), i64::from(sign) * 45);
+        assert!(drive.synchronism().slipped());
+        assert_eq!(
+            drive.synchronism().crossings(),
+            if sign > 0 { [1, 0] } else { [0, 1] }
+        );
+    }
 }
