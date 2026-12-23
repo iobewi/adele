@@ -29,16 +29,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into_iter()
         .find(|c| c.name() == args[1])
         .ok_or("unknown case")?;
-    let t = run_robust(fixture, args[2].parse()?, args[3].parse()?, HORIZON_NS, case)?;
+    let t = run_robust(
+        fixture,
+        args[2].parse()?,
+        args[3].parse()?,
+        HORIZON_NS,
+        case,
+    )?;
     println!(
         "{:?};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}",
-        t.stop, t.duration_ns, t.arm_ns, t.release_ns, t.peak_pitch_deg,
-        t.peak_after_two_s_deg, t.rms_after_two_s_deg.unwrap_or(f64::NAN),
-        t.applied_samples, t.saturated_samples, t.effort_steps2_s,
-        t.peak_displacement_m, t.peak_velocity_m_s, t.final_state.position_m,
-        t.final_state.velocity_m_s, t.settling_ns.map_or(-1, |ns| ns as i64),
-        t.speed_bound_ns, t.slew_bound_ns, t.torque_bound_ns,
-        t.impulse_n_s, t.dropped_samples
+        t.stop,
+        t.duration_ns,
+        t.arm_ns,
+        t.release_ns,
+        t.peak_pitch_deg,
+        t.peak_after_two_s_deg,
+        t.rms_after_two_s_deg.unwrap_or(f64::NAN),
+        t.applied_samples,
+        t.saturated_samples,
+        t.effort_steps2_s,
+        t.peak_displacement_m,
+        t.peak_velocity_m_s,
+        t.final_state.position_m,
+        t.final_state.velocity_m_s,
+        t.settling_ns.map_or(-1, |ns| ns as i64),
+        t.speed_bound_ns,
+        t.slew_bound_ns,
+        t.torque_bound_ns,
+        t.impulse_n_s,
+        t.dropped_samples
     );
     let mut trace = BufWriter::new(std::fs::File::create(format!("{}.trace", args[4]))?);
     for row in &t.trace {

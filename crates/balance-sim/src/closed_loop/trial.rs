@@ -1,9 +1,9 @@
 //! Nominal causal closed loop. True kinematics are used only by the virtual IMU
 //! and diagnostic recorder; motor demand comes only from the production adapter.
 use super::robustness::{self, Case, MATCH_NS, PULSE_START_NS};
-use super::{Fixture, Gains, FREQUENCY_HZ, MAX_STEPS_S};
 #[cfg(test)]
 use super::{mechanics, motor, schedule, SLEW_RAD_S2};
+use super::{Fixture, Gains, FREQUENCY_HZ, MAX_STEPS_S};
 use crate::constraint::{self, Mode, Reaction};
 use crate::control_adapter::{Adapter, Event, Fault};
 use crate::drive::Drive;
@@ -217,7 +217,13 @@ fn initialize(
     gains: Gains,
     seed: u64,
 ) -> Result<(Adapter, Pipeline, u64, u64)> {
-    initialize_configured(model, state, gains, schedule(seed), sensor::Config::nominal(seed))
+    initialize_configured(
+        model,
+        state,
+        gains,
+        schedule(seed),
+        sensor::Config::nominal(seed),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -244,12 +250,14 @@ struct Segment {
     stop: Option<Stop>,
 }
 
-fn ideal_plant<'a>(
-    clock: &SlewClock,
-    inputs: Inputs<'a>,
-    end: u64,
-) -> Result<Plant<'a>> {
-    let Inputs { model, motor, slew, loads, .. } = inputs;
+fn ideal_plant<'a>(clock: &SlewClock, inputs: Inputs<'a>, end: u64) -> Result<Plant<'a>> {
+    let Inputs {
+        model,
+        motor,
+        slew,
+        loads,
+        ..
+    } = inputs;
     let rate = clock.rate_steps_s();
     let dt = (end - clock.time_ns()) as f64 * 1e-9;
     if dt <= 0.0 {
@@ -271,13 +279,10 @@ fn ideal_plant<'a>(
 }
 
 impl Actuator {
-    fn new(
-        fixture: Fixture,
-        inputs: Inputs<'_>,
-        state: State,
-        at: u64,
-    ) -> Result<Self> {
-        let Inputs { model, motor, slew, .. } = inputs;
+    fn new(fixture: Fixture, inputs: Inputs<'_>, state: State, at: u64) -> Result<Self> {
+        let Inputs {
+            model, motor, slew, ..
+        } = inputs;
         Ok(match fixture {
             Fixture::IdealF1 => Self::Ideal(SlewClock::new(
                 at,
@@ -367,7 +372,10 @@ impl Actuator {
         end: u64,
         inhibit: bool,
     ) -> Result<Segment> {
-        let right_inputs = Inputs { loads: inputs.right_loads, ..inputs };
+        let right_inputs = Inputs {
+            loads: inputs.right_loads,
+            ..inputs
+        };
         match self {
             Self::Ideal(clock) => {
                 let plant = ideal_plant(clock, inputs, end)?;
@@ -441,7 +449,11 @@ impl Actuator {
                     time_ns: end,
                     left: report.sample,
                     right,
-                    stop: if right.mechanics.contact.status.is_supported() { stop } else { Some(Stop::Contact) },
+                    stop: if right.mechanics.contact.status.is_supported() {
+                        stop
+                    } else {
+                        Some(Stop::Contact)
+                    },
                 })
             }
             Self::Dynamic(drive) => {
@@ -462,14 +474,24 @@ impl Actuator {
                         Limits::default(),
                     )?
                 };
-                let right = if report.termination.is_none() && !inhibit
-                    && inputs.loads != inputs.right_loads {
-                    let change = drive.advance_to(inputs.model, inputs.motor, end, inputs.right_loads, Limits::default())?;
+                let right = if report.termination.is_none()
+                    && !inhibit
+                    && inputs.loads != inputs.right_loads
+                {
+                    let change = drive.advance_to(
+                        inputs.model,
+                        inputs.motor,
+                        end,
+                        inputs.right_loads,
+                        Limits::default(),
+                    )?;
                     change.sample
                 } else {
                     report.sample
                 };
-                let stop = if report.termination.is_some() || !right.mechanics.contact.status.is_supported() {
+                let stop = if report.termination.is_some()
+                    || !right.mechanics.contact.status.is_supported()
+                {
                     Some(Stop::Contact)
                 } else if drive.synchronism().slipped() || drive.synchronism().persistent_loss() {
                     Some(Stop::Slip)
@@ -508,11 +530,31 @@ pub fn run(
 }
 
 /// Execute a registered sensitivity case with the frozen production gains.
-pub fn run_robust(fixture: Fixture, angle_mdeg: i32, seed: u64, horizon_ns: u64, case: Case) -> Result<Trial> {
-    run_configured(fixture, robustness::frozen_gains(fixture), angle_mdeg, seed, horizon_ns, case)
+pub fn run_robust(
+    fixture: Fixture,
+    angle_mdeg: i32,
+    seed: u64,
+    horizon_ns: u64,
+    case: Case,
+) -> Result<Trial> {
+    run_configured(
+        fixture,
+        robustness::frozen_gains(fixture),
+        angle_mdeg,
+        seed,
+        horizon_ns,
+        case,
+    )
 }
 
-fn run_configured(fixture: Fixture, gains: Gains, angle_mdeg: i32, seed: u64, horizon_ns: u64, case: Case) -> Result<Trial> {
+fn run_configured(
+    fixture: Fixture,
+    gains: Gains,
+    angle_mdeg: i32,
+    seed: u64,
+    horizon_ns: u64,
+    case: Case,
+) -> Result<Trial> {
     if horizon_ns == 0 || horizon_ns > super::HORIZON_NS || angle_mdeg.unsigned_abs() > 30_000 {
         return Err("invalid nominal trial".into());
     }
@@ -520,14 +562,18 @@ fn run_configured(fixture: Fixture, gains: Gains, angle_mdeg: i32, seed: u64, ho
     let model = setup.model;
     let motor = setup.motor;
     let mut inputs = Inputs {
-        model: &model, motor: &motor, slew: setup.slew,
-        loads: ExternalLoads::default(), right_loads: ExternalLoads::default(),
+        model: &model,
+        motor: &motor,
+        slew: setup.slew,
+        loads: ExternalLoads::default(),
+        right_loads: ExternalLoads::default(),
     };
     let mut state = State {
         pitch_rad: (f64::from(angle_mdeg) / 1000.0).to_radians(),
         ..State::default()
     };
-    let (mut adapter, mut pipeline, arm_ns, release_ns) = initialize_configured(&model, state, gains, setup.schedule, setup.sensor)?;
+    let (mut adapter, mut pipeline, arm_ns, release_ns) =
+        initialize_configured(&model, state, gains, setup.schedule, setup.sensor)?;
     let mut actuator = Actuator::new(fixture, inputs, state, release_ns)?;
     let mut point = actuator.point(inputs, state, release_ns)?;
     pipeline.replace_truth(truth(&model, state, point)?)?;
@@ -558,7 +604,11 @@ fn run_configured(fixture: Fixture, gains: Gains, angle_mdeg: i32, seed: u64, ho
         trace: Vec::new(),
         impulse_n_s: 0.0,
         dropped_samples: 0,
-        comparison: if case.matched() { vec![(0, state.pitch_rad.to_degrees())] } else { Vec::new() },
+        comparison: if case.matched() {
+            vec![(0, state.pitch_rad.to_degrees())]
+        } else {
+            Vec::new()
+        },
     };
     let mut torque_twice_ns = 0_u64;
     let mut rms_integral = 0.0;
@@ -628,7 +678,9 @@ fn run_configured(fixture: Fixture, gains: Gains, angle_mdeg: i32, seed: u64, ho
         } else if result.settling_ns.is_none() {
             result.settling_ns = Some(elapsed);
         }
-        if case.matched() && (elapsed.is_multiple_of(MATCH_NS) || at == end || segment.stop.is_some()) {
+        if case.matched()
+            && (elapsed.is_multiple_of(MATCH_NS) || at == end || segment.stop.is_some())
+        {
             result.comparison.push((elapsed, angle));
         }
         // Exclude the declared pulse/recovery window from steady-state metrics.
@@ -784,7 +836,19 @@ mod tests {
         for fixture in [Fixture::IdealF1, Fixture::DynamicF6] {
             let motor = motor(fixture).unwrap();
             let state = State::default();
-            let mut actuator = Actuator::new(fixture, Inputs { model: &model, motor: &motor, slew: SLEW_RAD_S2, loads: ExternalLoads::default(), right_loads: ExternalLoads::default() }, state, 0).unwrap();
+            let mut actuator = Actuator::new(
+                fixture,
+                Inputs {
+                    model: &model,
+                    motor: &motor,
+                    slew: SLEW_RAD_S2,
+                    loads: ExternalLoads::default(),
+                    right_loads: ExternalLoads::default(),
+                },
+                state,
+                0,
+            )
+            .unwrap();
             actuator.authorize(1000).unwrap();
             // The instantaneous rate is zero, but a STEP/ramp is pending.
             assert_eq!(actuator.rate(), 0.0);

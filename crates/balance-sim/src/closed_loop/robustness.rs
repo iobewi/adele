@@ -65,7 +65,10 @@ impl Case {
     pub const fn required_r1(self) -> bool {
         matches!(
             self,
-            Self::Scale(Parameter::Mass | Parameter::Inertia | Parameter::Height, -10 | 10)
+            Self::Scale(
+                Parameter::Mass | Parameter::Inertia | Parameter::Height,
+                -10 | 10
+            )
         )
     }
 
@@ -106,14 +109,23 @@ pub fn cases(fixture: Fixture) -> Vec<Case> {
         Parameter::WheelInertia,
     ] {
         for percent in [-20, -10, 10, 20] {
-            if percent == -20 || percent == 20 || matches!(p, Parameter::Mass | Parameter::Inertia | Parameter::Height) {
+            if percent == -20
+                || percent == 20
+                || matches!(p, Parameter::Mass | Parameter::Inertia | Parameter::Height)
+            {
                 result.push(Case::Scale(p, percent));
             }
         }
     }
     result.extend([
-        Case::TorqueLow, Case::FilterOff, Case::Slew50, Case::Compute200,
-        Case::Latency1ms, Case::Drop(1), Case::Drop(8), Case::LateDelivery,
+        Case::TorqueLow,
+        Case::FilterOff,
+        Case::Slew50,
+        Case::Compute200,
+        Case::Latency1ms,
+        Case::Drop(1),
+        Case::Drop(8),
+        Case::LateDelivery,
         Case::ContactGuard,
     ]);
     result.extend([-2000, -500, 500, 2000].map(Case::OffsetUm));
@@ -128,7 +140,14 @@ pub fn cases(fixture: Fixture) -> Vec<Case> {
 
 pub fn frozen_gains(fixture: Fixture) -> Gains {
     Gains {
-        kp: Gain::new(if fixture == Fixture::IdealF1 { 1_000_000 } else { 500_000 }, 1_000_000),
+        kp: Gain::new(
+            if fixture == Fixture::IdealF1 {
+                1_000_000
+            } else {
+                500_000
+            },
+            1_000_000,
+        ),
         ki: Gain::new(8_000_000, 1_000_000),
         kd: Gain::new(10_000, 1_000_000),
     }
@@ -142,7 +161,11 @@ pub(super) struct Setup {
     pub slew: f64,
 }
 
-pub(super) fn setup(fixture: Fixture, seed: u64, case: Case) -> Result<Setup, Box<dyn std::error::Error>> {
+pub(super) fn setup(
+    fixture: Fixture,
+    seed: u64,
+    case: Case,
+) -> Result<Setup, Box<dyn std::error::Error>> {
     if !cases(fixture).contains(&case) {
         return Err("unregistered robustness case".into());
     }
@@ -166,10 +189,15 @@ pub(super) fn setup(fixture: Fixture, seed: u64, case: Case) -> Result<Setup, Bo
             quantity.value *= 1.0 + f64::from(percent) / 100.0;
         }
         Case::TorqueLow => {
-            let curve = TorqueCurve::new([(0.0, 0.3), (10.0, 0.15), (30.0, 0.0)]
-                .into_iter().map(|(speed, torque)| Knot {
-                    speed_rad_s: q(speed), torque_nm: q(torque * 0.8),
-                }).collect())?;
+            let curve = TorqueCurve::new(
+                [(0.0, 0.3), (10.0, 0.15), (30.0, 0.0)]
+                    .into_iter()
+                    .map(|(speed, torque)| Knot {
+                        speed_rad_s: q(speed),
+                        torque_nm: q(torque * 0.8),
+                    })
+                    .collect(),
+            )?;
             m.rotor_curve = curve.clone();
             m.command_curve = curve;
         }
@@ -187,10 +215,14 @@ pub(super) fn setup(fixture: Fixture, seed: u64, case: Case) -> Result<Setup, Bo
         }
         Case::DampingMilli(v) => m.field_damping_nm_s_rad = q(f64::from(v) / 2000.0),
         // Explicit exploratory synthetic values; not measured motor losses.
-        Case::Passive => m.passive = Some(Passive {
-            detent_nm: q(0.005), friction_nm: q(0.005),
-            phase_rad: q(0.0), smoothing_rad_s: q(0.01),
-        }),
+        Case::Passive => {
+            m.passive = Some(Passive {
+                detent_nm: q(0.005),
+                friction_nm: q(0.005),
+                phase_rad: q(0.0),
+                smoothing_rad_s: q(0.01),
+            })
+        }
         Case::ContactGuard => p.pitch_guard_rad = Some(q(2.1_f64.to_radians())),
         _ => {}
     }

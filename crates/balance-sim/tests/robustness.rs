@@ -23,13 +23,17 @@ fn sim08_manifest_and_uncontrolled_pulse() {
         let report = advance(
             Plant::Mechanics {
                 model: &model,
-                loads: Loads { axle_force_n: force, ..Loads::default() },
+                loads: Loads {
+                    axle_force_n: force,
+                    ..Loads::default()
+                },
             },
             State::default(),
             0,
             100_000_000,
             Limits::default(),
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(report.time_ns, 100_000_000);
         assert!(report.termination.is_none());
         angles.push(report.state.pitch_rad.to_degrees());
@@ -47,13 +51,20 @@ fn sim08_injection_and_drop_train() {
     assert_eq!(base.stop, Stop::Horizon);
     // A genuine plant/control stop is a campaign result, not a passing
     // robustness claim. Account for the supported prefix even on a fault.
-    let applied = pulse.duration_ns.saturating_sub(4_000_000_000).min(100_000_000);
+    let applied = pulse
+        .duration_ns
+        .saturating_sub(4_000_000_000)
+        .min(100_000_000);
     assert!(applied > 0);
     assert!((pulse.impulse_n_s - applied as f64 * 1e-9).abs() <= 1e-6);
     assert_eq!(base.impulse_n_s, 0.0);
     assert!(pulse.comparison.len() <= base.comparison.len());
     assert_eq!(pulse.comparison[1].0, MATCH_NS);
-    assert!(base.comparison.iter().zip(&pulse.comparison).any(|(a,b)| (a.1-b.1).abs() > 1e-5));
+    assert!(base
+        .comparison
+        .iter()
+        .zip(&pulse.comparison)
+        .any(|(a, b)| (a.1 - b.1).abs() > 1e-5));
     let missing = run_robust(Fixture::DynamicF6, 2000, 1, 4_100_000_000, Case::Drop(8)).unwrap();
     assert!(matches!(missing.stop, Stop::Control(_)));
     assert!(missing.dropped_samples > 0);
