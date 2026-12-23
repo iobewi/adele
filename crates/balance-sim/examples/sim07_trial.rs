@@ -22,8 +22,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         kd: Gain::new(args[4].parse()?, 1_000_000),
     };
-    let trial = run(fixture, gains, args[1].parse()?, args[5].parse()?, HORIZON_NS)?;
-    println!("{:?};{};{};{};{};{};{};{};{};{};{};{};{};{};{}", trial.stop, trial.duration_ns, trial.arm_ns, trial.release_ns, trial.peak_pitch_deg, trial.peak_after_two_s_deg, trial.rms_after_two_s_deg.unwrap_or(f64::NAN), trial.applied_samples, trial.saturated_samples, trial.effort_steps2_s, trial.peak_displacement_m, trial.peak_velocity_m_s, trial.final_state.position_m, trial.final_state.velocity_m_s, trial.settling_ns.map_or(-1, |ns| ns as i64));
+    let trial = run(
+        fixture,
+        gains,
+        args[1].parse()?,
+        args[5].parse()?,
+        HORIZON_NS,
+    )?;
+    println!(
+        "{:?};{};{};{};{};{};{};{};{};{};{};{};{};{};{}",
+        trial.stop,
+        trial.duration_ns,
+        trial.arm_ns,
+        trial.release_ns,
+        trial.peak_pitch_deg,
+        trial.peak_after_two_s_deg,
+        trial.rms_after_two_s_deg.unwrap_or(f64::NAN),
+        trial.applied_samples,
+        trial.saturated_samples,
+        trial.effort_steps2_s,
+        trial.peak_displacement_m,
+        trial.peak_velocity_m_s,
+        trial.final_state.position_m,
+        trial.final_state.velocity_m_s,
+        trial.settling_ns.map_or(-1, |ns| ns as i64)
+    );
     if let Some(path) = args.get(6) {
         let mut writer = BufWriter::new(std::fs::File::create(path)?);
         for row in trial.trace {

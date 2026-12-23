@@ -30,10 +30,7 @@ pub struct Gains {
 
 impl Gains {
     pub const fn is_pid(self) -> bool {
-        self.kp.is_valid()
-            && self.ki.is_valid()
-            && self.kd.is_valid()
-            && self.ki.numerator > 0
+        self.kp.is_valid() && self.ki.is_valid() && self.kd.is_valid() && self.ki.numerator > 0
     }
 
     pub fn adapter(self) -> Result<Adapter, Fault> {
@@ -53,8 +50,8 @@ impl Gains {
             Calibration::IDENTITY,
             Mounting::IDENTITY,
             EstimatePolicy {
-                max_abs_lateral_up_q30: (10_f64.to_radians().sin() * f64::from(1 << 30))
-                    .round() as u32,
+                max_abs_lateral_up_q30: (10_f64.to_radians().sin() * f64::from(1 << 30)).round()
+                    as u32,
                 allow_qualified_gyro_only: false,
             },
             if self.ki == Gain::new(0, 1) {
