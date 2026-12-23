@@ -167,9 +167,8 @@ impl Quantizer {
         if !units.is_finite() {
             return Err(Error::NonfiniteInput);
         }
-        let rounded = (units / (f64::from(self.units_numerator)
-            / f64::from(self.units_denominator)))
-        .round();
+        let rounded =
+            (units / (f64::from(self.units_numerator) / f64::from(self.units_denominator))).round();
         if !rounded.is_finite() {
             return Err(Error::NonfiniteCalculation);
         }
@@ -241,7 +240,10 @@ pub struct Observation {
 
 impl Observation {
     pub fn valid(self) -> bool {
-        self.accel_ug.into_iter().chain(self.gyro_mdeg_s).all(AxisReading::valid)
+        self.accel_ug
+            .into_iter()
+            .chain(self.gyro_mdeg_s)
+            .all(AxisReading::valid)
     }
 }
 
@@ -264,7 +266,11 @@ impl AnalogConfig {
     pub fn ideal(quantizer: Quantizer) -> Self {
         let q = Quantity::synthetic;
         Self {
-            mixing: [[q(1.0), q(0.0), q(0.0)], [q(0.0), q(1.0), q(0.0)], [q(0.0), q(0.0), q(1.0)]],
+            mixing: [
+                [q(1.0), q(0.0), q(0.0)],
+                [q(0.0), q(1.0), q(0.0)],
+                [q(0.0), q(0.0), q(1.0)],
+            ],
             scale: [q(1.0); 3],
             bias_si: [q(0.0); 3],
             noise_sigma_si: [q(0.0); 3],
@@ -277,13 +283,23 @@ impl AnalogConfig {
 
     fn validate(self) -> Result<(), Error> {
         let map_err = |_| Error::InvalidConfiguration;
-        for q in self.mixing.into_iter().flatten().chain(self.bias_si).chain(self.drift_rate_si_s) {
+        for q in self
+            .mixing
+            .into_iter()
+            .flatten()
+            .chain(self.bias_si)
+            .chain(self.drift_rate_si_s)
+        {
             q.validate("analog coefficient").map_err(map_err)?;
         }
         for q in self.scale {
             q.positive("analog scale").map_err(map_err)?;
         }
-        for q in self.noise_sigma_si.into_iter().chain(self.drift_sigma_si_sqrt_s) {
+        for q in self
+            .noise_sigma_si
+            .into_iter()
+            .chain(self.drift_sigma_si_sqrt_s)
+        {
             q.nonnegative("analog noise").map_err(map_err)?;
         }
         if let Some(tau) = self.filter_tau_s {
@@ -398,7 +414,9 @@ impl Channel {
                 .map(|(coefficient, x)| coefficient.value * x)
                 .sum();
             mixed * self.config.scale[i].value
-                + self.config.bias_si[i].value + self.drift[i] + self.noise[i]
+                + self.config.bias_si[i].value
+                + self.drift[i]
+                + self.noise[i]
         });
         if !finite(&result) {
             return Err(Error::NonfiniteCalculation);
@@ -406,10 +424,16 @@ impl Channel {
         Ok(result)
     }
 
-    fn advance(&mut self, dt: f64, ideal: [f64; 3], interpolation: Interpolation) -> Result<(), Error> {
+    fn advance(
+        &mut self,
+        dt: f64,
+        ideal: [f64; 3],
+        interpolation: Interpolation,
+    ) -> Result<(), Error> {
         for i in 0..3 {
             self.drift[i] += self.config.drift_rate_si_s[i].value * dt
-                + self.drift_stream[i].normal(self.config.drift_sigma_si_sqrt_s[i].value * dt.sqrt());
+                + self.drift_stream[i]
+                    .normal(self.config.drift_sigma_si_sqrt_s[i].value * dt.sqrt());
         }
         self.draw_noise();
         let next = self.analog(ideal)?;
@@ -449,7 +473,11 @@ impl Channel {
     }
 
     fn read(&self, factor: f64, domain: Domain) -> Result<[AxisReading; 3], Error> {
-        let convert = |i: usize| self.config.quantizer.quantize(self.filtered[i] * factor, domain);
+        let convert = |i: usize| {
+            self.config
+                .quantizer
+                .quantize(self.filtered[i] * factor, domain)
+        };
         Ok([convert(0)?, convert(1)?, convert(2)?])
     }
 }
@@ -483,7 +511,12 @@ impl Sensor {
 
     /// Advance physical time, independently of IMU reads. Transactional:
     /// any error leaves the entire state (including RNG streams) unchanged.
-    pub fn advance_to(&mut self, time_ns: u64, ideal: Ideal, interpolation: Interpolation) -> Result<(), Error> {
+    pub fn advance_to(
+        &mut self,
+        time_ns: u64,
+        ideal: Ideal,
+        interpolation: Interpolation,
+    ) -> Result<(), Error> {
         if time_ns <= self.time_ns {
             return Err(Error::TimeNotIncreasing);
         }

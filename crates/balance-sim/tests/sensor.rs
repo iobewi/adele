@@ -1,7 +1,7 @@
 use balance_sim::mechanics::{Mechanics, Mounting, MountingProvenance, Parameters, Quantity};
 use balance_sim::sensor::{
-    AnalogConfig, Config, Domain, Error, Ideal, Interpolation, Kinematics, Quantizer, ScaleSource,
-    Sensor, forward,
+    forward, AnalogConfig, Config, Domain, Error, Ideal, Interpolation, Kinematics, Quantizer,
+    ScaleSource, Sensor,
 };
 
 const G: f64 = 9.80665;
@@ -36,7 +36,10 @@ fn fixture(axes: [i8; 3], offset: [f64; 3], gravity: f64) -> Mechanics {
 }
 
 fn close(a: f64, b: f64, tolerance: f64) {
-    assert!((a - b).abs() <= tolerance, "{a} vs {b}, tolerance={tolerance}");
+    assert!(
+        (a - b).abs() <= tolerance,
+        "{a} vs {b}, tolerance={tolerance}"
+    );
 }
 
 fn vec_close(a: [f64; 3], b: [f64; 3], tolerance: f64) {
@@ -70,9 +73,30 @@ fn s1_static_translation_angular_and_centripetal() {
     }
     for sign in [-1.0, 1.0] {
         let cases = [
-            (Kinematics { axle_acceleration_m_s2: 3.0 * sign, ..Kinematics::default() }, [3.0 * sign, 0.0, G], [0.0; 3]),
-            (Kinematics { pitch_acceleration_rad_s2: 8.0 * sign, ..Kinematics::default() }, [0.8 * sign, 0.0, G], [0.0; 3]),
-            (Kinematics { pitch_rate_rad_s: 4.0 * sign, ..Kinematics::default() }, [0.0, 0.0, G - 1.6], [0.0, 4.0 * sign, 0.0]),
+            (
+                Kinematics {
+                    axle_acceleration_m_s2: 3.0 * sign,
+                    ..Kinematics::default()
+                },
+                [3.0 * sign, 0.0, G],
+                [0.0; 3],
+            ),
+            (
+                Kinematics {
+                    pitch_acceleration_rad_s2: 8.0 * sign,
+                    ..Kinematics::default()
+                },
+                [0.8 * sign, 0.0, G],
+                [0.0; 3],
+            ),
+            (
+                Kinematics {
+                    pitch_rate_rad_s: 4.0 * sign,
+                    ..Kinematics::default()
+                },
+                [0.0, 0.0, G - 1.6],
+                [0.0, 4.0 * sign, 0.0],
+            ),
         ];
         for (k, accel, gyro) in cases {
             let ideal = forward(&model, k).unwrap();
@@ -140,7 +164,9 @@ fn s1_world_vector_oracle_all_24_mountings() {
                     let tangential = cross(alpha, r);
                     let centripetal = cross(w, cross(w, r));
                     let axle_minus_gravity = [truth.axle_acceleration_m_s2, 0.0, gravity];
-                    let f = std::array::from_fn(|j| axle_minus_gravity[j] + tangential[j] + centripetal[j]);
+                    let f = std::array::from_fn(|j| {
+                        axle_minus_gravity[j] + tangential[j] + centripetal[j]
+                    });
                     let sensor_world = axes.map(|axis| world(truth.pitch_rad, basis(axis)));
                     let observed = forward(&model, truth).unwrap();
                     vec_close(observed.accel_m_s2, sensor_world.map(|u| dot(u, f)), 1e-9);
@@ -162,11 +188,32 @@ fn s1_supported_plant_evaluation_and_invalid_truth() {
     vec_close(forward(&model, k).unwrap().accel_m_s2, [0.0, 0.0, G], 1e-12);
     let mut bad = evaluation;
     bad.contact.status.lost_normal_contact = true;
-    assert_eq!(Kinematics::from_supported(s, bad), Err(Error::UnsupportedContact));
+    assert_eq!(
+        Kinematics::from_supported(s, bad),
+        Err(Error::UnsupportedContact)
+    );
     for n in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert_eq!(forward(&model, Kinematics { pitch_rad: n, ..Kinematics::default() }), Err(Error::NonfiniteInput));
+        assert_eq!(
+            forward(
+                &model,
+                Kinematics {
+                    pitch_rad: n,
+                    ..Kinematics::default()
+                }
+            ),
+            Err(Error::NonfiniteInput)
+        );
     }
-    assert_eq!(forward(&model, Kinematics { pitch_rate_rad_s: f64::MAX, ..Kinematics::default() }), Err(Error::NonfiniteCalculation));
+    assert_eq!(
+        forward(
+            &model,
+            Kinematics {
+                pitch_rate_rad_s: f64::MAX,
+                ..Kinematics::default()
+            }
+        ),
+        Err(Error::NonfiniteCalculation)
+    );
 }
 
 #[test]
@@ -180,7 +227,8 @@ fn s2_raw_quantization_exhaustive_and_half_lsb() {
             let units = f64::from(code) * lsb;
             let result = quantizer.quantize(units, domain).unwrap();
             let magnitude = i64::from(code.abs()) * numerator;
-            let reference = ((magnitude + denominator / 2) / denominator) * i64::from(code.signum());
+            let reference =
+                ((magnitude + denominator / 2) / denominator) * i64::from(code.signum());
             assert_eq!(result.raw_code, code);
             assert_eq!(result.physical, Some(reference as i32));
             assert!(result.valid());
@@ -193,7 +241,9 @@ fn s2_raw_quantization_exhaustive_and_half_lsb() {
         }
         for code in [0_u32, 1, 17, 1000, 32766] {
             for sign in [-1.0, 1.0] {
-                let r = quantizer.quantize(sign * (f64::from(code) + 0.5) * lsb, domain).unwrap();
+                let r = quantizer
+                    .quantize(sign * (f64::from(code) + 0.5) * lsb, domain)
+                    .unwrap();
                 assert_eq!(r.raw_code, sign as i32 * (code as i32 + 1));
             }
         }
@@ -227,19 +277,41 @@ fn s2_api_range_and_raw_saturation_are_independent() {
             assert!(!outside.valid());
         }
     }
-    let huge = Quantizer { units_numerator: u32::MAX, ..q };
-    let r = huge.quantize(i32::MAX as f64 * u32::MAX as f64 * 2.0, Domain::Gyro).unwrap();
+    let huge = Quantizer {
+        units_numerator: u32::MAX,
+        ..q
+    };
+    let r = huge
+        .quantize(i32::MAX as f64 * u32::MAX as f64 * 2.0, Domain::Gyro)
+        .unwrap();
     assert!(r.saturated);
     assert_eq!(r.physical, None);
     assert_eq!(r.raw_code, i32::MAX);
-    assert_eq!(q.quantize(f64::NAN, Domain::Accel), Err(Error::NonfiniteInput));
-    assert_eq!(Quantizer { units_denominator: 0, ..q }.quantize(0.0, Domain::Accel), Err(Error::InvalidConfiguration));
+    assert_eq!(
+        q.quantize(f64::NAN, Domain::Accel),
+        Err(Error::NonfiniteInput)
+    );
+    assert_eq!(
+        Quantizer {
+            units_denominator: 0,
+            ..q
+        }
+        .quantize(0.0, Domain::Accel),
+        Err(Error::InvalidConfiguration)
+    );
 }
 
 #[test]
 fn s2_physical_conversion_uses_standard_gravity_and_degrees() {
     let model = fixture([1, 2, 3], [0.0; 3], 10.0);
-    let ideal = forward(&model, Kinematics { pitch_rate_rad_s: std::f64::consts::PI / 2.0, ..Kinematics::default() }).unwrap();
+    let ideal = forward(
+        &model,
+        Kinematics {
+            pitch_rate_rad_s: std::f64::consts::PI / 2.0,
+            ..Kinematics::default()
+        },
+    )
+    .unwrap();
     let sensor = Sensor::new(config(), 42, ideal).unwrap();
     let obs = sensor.acquire().unwrap();
     let code = (10.0_f64 / G * 1_000_000.0 / 122.0).round() as i32;
@@ -258,15 +330,21 @@ fn s2_mixing_scale_bias_drift_and_zero_noise() {
     cfg.accel.scale = [Q(2.0), Q(0.5), Q(1.0)];
     cfg.accel.bias_si = [Q(0.1), Q(-0.2), Q(0.3)];
     cfg.accel.drift_rate_si_s = [Q(0.2), Q(-0.3), Q(0.4)];
-    let ideal = Ideal { accel_m_s2: [2.0, 3.0, 4.0], gyro_rad_s: [0.0; 3] };
+    let ideal = Ideal {
+        accel_m_s2: [2.0, 3.0, 4.0],
+        gyro_rad_s: [0.0; 3],
+    };
     let mut sensor = Sensor::new(cfg, 100, ideal).unwrap();
     vec_close(sensor.analog_si().accel_m_s2, [4.5, 1.9, 4.3], 1e-12);
-    sensor.advance_to(2_000_000_100, ideal, Interpolation::Linear).unwrap();
+    sensor
+        .advance_to(2_000_000_100, ideal, Interpolation::Linear)
+        .unwrap();
     vec_close(sensor.analog_si().accel_m_s2, [4.9, 1.3, 5.1], 1e-12);
     assert_eq!(sensor.analog_si().gyro_rad_s, [0.0; 3]);
     let mut zero = Sensor::new(config(), 0, Ideal::default()).unwrap();
     for t in 1..1000 {
-        zero.advance_to(t, Ideal::default(), Interpolation::Linear).unwrap();
+        zero.advance_to(t, Ideal::default(), Interpolation::Linear)
+            .unwrap();
         assert_eq!(zero.analog_si(), Ideal::default());
     }
 }
@@ -287,7 +365,8 @@ fn s2_noise_distribution_replay_and_independent_streams() {
     let n = 100_000;
     for t in 1..=n {
         for s in [&mut a, &mut b, &mut changed] {
-            s.advance_to(t, Ideal::default(), Interpolation::Hold).unwrap();
+            s.advance_to(t, Ideal::default(), Interpolation::Hold)
+                .unwrap();
         }
         assert_eq!(a, b);
         assert_eq!(a.acquire(), b.acquire());
@@ -296,8 +375,12 @@ fn s2_noise_distribution_replay_and_independent_streams() {
         assert_eq!(other.accel_m_s2[1..], v.accel_m_s2[1..]);
         assert_eq!(other.gyro_rad_s, v.gyro_rad_s);
         let x = [
-            v.accel_m_s2[0] / 0.02, v.accel_m_s2[1] / 0.02, v.accel_m_s2[2] / 0.02,
-            v.gyro_rad_s[0] / 0.002, v.gyro_rad_s[1] / 0.002, v.gyro_rad_s[2] / 0.002,
+            v.accel_m_s2[0] / 0.02,
+            v.accel_m_s2[1] / 0.02,
+            v.accel_m_s2[2] / 0.02,
+            v.gyro_rad_s[0] / 0.002,
+            v.gyro_rad_s[1] / 0.002,
+            v.gyro_rad_s[2] / 0.002,
         ];
         for i in 0..6 {
             sum[i] += x[i];
@@ -312,7 +395,10 @@ fn s2_noise_distribution_replay_and_independent_streams() {
         let mean = sum[i] / n;
         let variance = squares[i] / n - mean * mean;
         assert!(mean.abs() <= 5.0 / n.sqrt(), "axis {i}, mean={mean}");
-        assert!((variance - 1.0).abs() <= 0.03, "axis {i}, variance={variance}");
+        assert!(
+            (variance - 1.0).abs() <= 0.03,
+            "axis {i}, variance={variance}"
+        );
         println!("S2 normalized axis {i}: mean={mean:.8}, variance={variance:.8}");
         for j in 0..i {
             assert!((cross_sum[i][j] / n - mean * sum[j] / n).abs() <= 0.03);
@@ -328,8 +414,10 @@ fn s2_drift_stream_is_independent_of_white_noise() {
     cfg.gyro.noise_sigma_si = [Q(0.01); 3];
     let mut b = Sensor::new(cfg, 0, Ideal::default()).unwrap();
     for t in 1..=1000 {
-        a.advance_to(t * 1_000_000, Ideal::default(), Interpolation::Hold).unwrap();
-        b.advance_to(t * 1_000_000, Ideal::default(), Interpolation::Hold).unwrap();
+        a.advance_to(t * 1_000_000, Ideal::default(), Interpolation::Hold)
+            .unwrap();
+        b.advance_to(t * 1_000_000, Ideal::default(), Interpolation::Hold)
+            .unwrap();
         assert_eq!(a.analog_si().accel_m_s2, b.analog_si().accel_m_s2);
     }
     let drift = a.analog_si().accel_m_s2;
@@ -342,12 +430,17 @@ fn s2_causal_filter_step_ramp_and_physical_knots() {
     let mut cfg = config();
     cfg.accel.filter_tau_s = Some(Q(0.002));
     cfg.gyro.filter_tau_s = Some(Q(0.004));
-    let input = |value| Ideal { accel_m_s2: [value; 3], gyro_rad_s: [value; 3] };
+    let input = |value| Ideal {
+        accel_m_s2: [value; 3],
+        gyro_rad_s: [value; 3],
+    };
     let mut sensor = Sensor::new(cfg, 0, input(0.0)).unwrap();
     sensor.replace_at_current_time(input(1.0)).unwrap();
     assert_eq!(sensor.analog_si(), input(0.0)); // no noncausal jump
     for t in 1..=20 {
-        sensor.advance_to(t * 100_000, input(1.0), Interpolation::Hold).unwrap();
+        sensor
+            .advance_to(t * 100_000, input(1.0), Interpolation::Hold)
+            .unwrap();
         let dt = t as f64 * 1e-4;
         let out = sensor.analog_si();
         close(out.accel_m_s2[0], 1.0 - (-dt / 0.002).exp(), 1e-12);
@@ -355,13 +448,22 @@ fn s2_causal_filter_step_ramp_and_physical_knots() {
     }
     let mut one = Sensor::new(cfg, 0, input(0.0)).unwrap();
     let mut many = one;
-    one.advance_to(2_000_000, input(2.0), Interpolation::Linear).unwrap();
+    one.advance_to(2_000_000, input(2.0), Interpolation::Linear)
+        .unwrap();
     for t in 1..=20 {
-        many.advance_to(t * 100_000, input(t as f64 * 0.1), Interpolation::Linear).unwrap();
+        many.advance_to(t * 100_000, input(t as f64 * 0.1), Interpolation::Linear)
+            .unwrap();
     }
     let actual = one.analog_si();
-    for (value, tau) in [(actual.accel_m_s2[0], 0.002_f64), (actual.gyro_rad_s[0], 0.004)] {
-        close(value, 1000.0 * (0.002 - tau * (1.0 - (-0.002 / tau).exp())), 1e-12);
+    for (value, tau) in [
+        (actual.accel_m_s2[0], 0.002_f64),
+        (actual.gyro_rad_s[0], 0.004),
+    ] {
+        close(
+            value,
+            1000.0 * (0.002 - tau * (1.0 - (-0.002 / tau).exp())),
+            1e-12,
+        );
     }
     vec_close(actual.accel_m_s2, many.analog_si().accel_m_s2, 1e-12);
     vec_close(actual.gyro_rad_s, many.analog_si().gyro_rad_s, 1e-12);
@@ -379,21 +481,48 @@ fn s2_transactional_validation_and_time() {
     cfg.accel.noise_sigma_si[0] = Q(0.01);
     let mut sensor = Sensor::new(cfg, 10, Ideal::default()).unwrap();
     let original = sensor;
-    assert_eq!(sensor.advance_to(10, Ideal::default(), Interpolation::Hold), Err(Error::TimeNotIncreasing));
-    assert_eq!(sensor.advance_to(9, Ideal::default(), Interpolation::Hold), Err(Error::TimeNotIncreasing));
-    let invalid = Ideal { accel_m_s2: [f64::NAN; 3], gyro_rad_s: [0.0; 3] };
-    assert_eq!(sensor.advance_to(11, invalid, Interpolation::Hold), Err(Error::NonfiniteInput));
-    assert_eq!(sensor.replace_at_current_time(invalid), Err(Error::NonfiniteInput));
+    assert_eq!(
+        sensor.advance_to(10, Ideal::default(), Interpolation::Hold),
+        Err(Error::TimeNotIncreasing)
+    );
+    assert_eq!(
+        sensor.advance_to(9, Ideal::default(), Interpolation::Hold),
+        Err(Error::TimeNotIncreasing)
+    );
+    let invalid = Ideal {
+        accel_m_s2: [f64::NAN; 3],
+        gyro_rad_s: [0.0; 3],
+    };
+    assert_eq!(
+        sensor.advance_to(11, invalid, Interpolation::Hold),
+        Err(Error::NonfiniteInput)
+    );
+    assert_eq!(
+        sensor.replace_at_current_time(invalid),
+        Err(Error::NonfiniteInput)
+    );
     assert_eq!(sensor, original);
     cfg.gyro.scale[0] = Q(2.0);
     let mut sensor = Sensor::new(cfg, 0, Ideal::default()).unwrap();
     let before = sensor;
-    let extreme = Ideal { accel_m_s2: [0.1; 3], gyro_rad_s: [f64::MAX; 3] };
-    assert_eq!(sensor.advance_to(100, extreme, Interpolation::Linear), Err(Error::NonfiniteCalculation));
+    let extreme = Ideal {
+        accel_m_s2: [0.1; 3],
+        gyro_rad_s: [f64::MAX; 3],
+    };
+    assert_eq!(
+        sensor.advance_to(100, extreme, Interpolation::Linear),
+        Err(Error::NonfiniteCalculation)
+    );
     assert_eq!(sensor, before);
     cfg.accel.noise_sigma_si[0] = Q(-1.0);
-    assert_eq!(Sensor::new(cfg, 0, Ideal::default()), Err(Error::InvalidConfiguration));
+    assert_eq!(
+        Sensor::new(cfg, 0, Ideal::default()),
+        Err(Error::InvalidConfiguration)
+    );
     cfg.accel.noise_sigma_si[0] = Q(0.0);
     cfg.accel.filter_tau_s = Some(Q(0.0));
-    assert_eq!(Sensor::new(cfg, 0, Ideal::default()), Err(Error::InvalidConfiguration));
+    assert_eq!(
+        Sensor::new(cfg, 0, Ideal::default()),
+        Err(Error::InvalidConfiguration)
+    );
 }
