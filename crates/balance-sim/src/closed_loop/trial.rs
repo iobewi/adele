@@ -956,7 +956,13 @@ mod tests {
             Drive::synchronized(inputs.model, inputs.motor, state, start, MAX_STEPS_S).unwrap();
         drive.authorize(true, 1000).unwrap();
         let prefix = drive
-            .advance_to(inputs.model, inputs.motor, at, inputs.loads, Limits::default())
+            .advance_to(
+                inputs.model,
+                inputs.motor,
+                at,
+                inputs.loads,
+                Limits::default(),
+            )
             .unwrap();
         assert!(prefix.termination.is_none());
         assert_eq!(prefix.state, state);
@@ -1004,9 +1010,11 @@ mod tests {
                     .expect("over-limit attitude was accepted");
                 assert_eq!(
                     error.downcast_ref::<Fault>(),
-                    Some(&Fault::Production(balance_control::EstimatedFault::Controller(
-                        balance_control::Fault::ExcessiveTilt
-                    )))
+                    Some(&Fault::Production(
+                        balance_control::EstimatedFault::Controller(
+                            balance_control::Fault::ExcessiveTilt
+                        )
+                    ))
                 );
             }
             let (mut adapter, _, _, _) = initialize(&model, State::default(), gains, 1).unwrap();

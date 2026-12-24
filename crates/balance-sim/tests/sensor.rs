@@ -690,7 +690,6 @@ fn r1_m16_clocked_brownian_sqrt_and_upper_code_bound() {
     assert_eq!(Sensor::new(cfg, 0, zero), Err(Error::InvalidConfiguration));
 }
 
-
 #[test]
 fn sim10_r1_clocked_sensor_renews_noise_only_on_ticks() {
     use balance_sim::sensor_clock::ClockedSensor;
@@ -712,7 +711,9 @@ fn sim10_r1_clocked_sensor_renews_noise_only_on_ticks() {
             .advance_to(tick - 1, ideal, Interpolation::Hold)
             .unwrap();
         assert_eq!(clocked.analog_si(), before);
-        clocked.advance_to(tick, ideal, Interpolation::Hold).unwrap();
+        clocked
+            .advance_to(tick, ideal, Interpolation::Hold)
+            .unwrap();
         coarse.advance_to(tick, ideal, Interpolation::Hold).unwrap();
         let value = clocked.analog_si();
         assert_eq!(value, coarse.analog_si());
