@@ -115,3 +115,64 @@ mutation probes are added to the existing host job. The full campaign
 is local. Preserve 104 SIM-07 traces, SIM-08 evidence, historical
 m-2/m-3/m-4/m-11 and known physical transfer constraints. Report FAIL
 if any mandatory I1/I2/I3 gate fails, never loosen thresholds.
+
+## SIM-09-R1 — differential correction
+
+Base: independently reviewed `2b80b2a8abe8d3c5b4c57ded8d5eaf0cedaed9a6`.
+The original quantitative I1–I3 criteria passed independently; the
+qualification verdict was FAIL because the scale profile was not a
+valid proof. No frozen acceptance threshold or physical model changes.
+
+- **M-7:** scale only m, mw, Jw, I and applied torque; keep l and all
+  geometry fixed. The actual computed scale/lumped profiles must pass
+  the existing 1e-8 SI observation tolerance and a 1e-6 whitened norm
+  numerical diagnostic before I1 can pass. Missing/nonfinite/wrong
+  profiles fail. The extra whitened bound is a numerical diagnostic,
+  not a practical observability threshold.
+- **M-8:** repeat detent/friction/combined challenges with the specified
+  noise, 20 registered independent angle substreams per effect. Report
+  each fitted signed bias, actual acceptance/rejection, and conditional
+  interval coverage. Do not equate small residual with model fidelity.
+  The independent R0 review accepted friction-only noisy data 400/400:
+  about -5.7% beta bias at ±0.05 rad, -1.95% at ±0.15 rad, with zero
+  true-beta interval coverage. A single noisy fall cannot reliably
+  distinguish friction from gravity. The added common-beta diagnostic
+  compares four independent angle fits using squared noise-whitened
+  sensitivity as inverse linearized variance; chi-square(3) 5% cutoff
+  7.814728. An individual rejection or angle inconsistency is explicit.
+  This conditional diagnostic can have false positives/negatives; it
+  cannot establish that real data is gravity-only. No real transfer.
+- **M-9:** independent forward cases at beta 20, 50 and 60 s^-2 are
+  separate anti-truth challenges, never used to lock the nominal
+  estimate. The campaign fails if these do not recover their own beta.
+  Short Rust tests use production anchored mechanics and a separate
+  IMU transform for several ratios; another test exercises a successful
+  noisy fit and independently recalculates its likelihood, profile
+  endpoints and sensitivity. Regression mutations include a constant
+  beta, both longitudinal lever terms, weights, profile level/width,
+  noisy residual and bounds. Standard-library Python tests exercise
+  scale geometry, profile gates, locked partitions and acceptance
+  boundaries without any full campaign in CI.
+- **m-24:** distinguish a reached prior bound and excessive profile
+  width from nonconvergence and nonuniqueness. Clamp sensitivity
+  differencing to the admitted prior (divide by the actual width).
+  No physical or likelihood thresholds changed.
+- **m-25:** exact calibrated metadata is an assumption, not a result of
+  dynamic identification. Static affine calibration remains a synthetic
+  demonstration; the campaign now records noisy +1 mrad pose and
+  +0.005 rad/s gyro-bias challenges separately. R0 independent
+  qualification found approximately -1.7% and +1.4% beta biases,
+  respectively, accepted with narrow conditional intervals. Bound
+  calibration/mounting/pose uncertainty independently before real data;
+  the interval does not include these systematics.
+- **m-26:** do not infer lower effort or position drift from one
+  conditional F6 comparison. The independent R0 study found broad
+  effort/displacement ranges from changes of order 1e-13 relative beta.
+  Report a five-point (±1e-13, ±2e-13, zero) matched numerical
+  sensitivity sweep for each F6 role and angle, retaining individual
+  results and ranges. This is diagnostic, not a new acceptance gate.
+- **O-13:** exercise both nonzero signs of longitudinal IMU offset
+  against the existing independent forward observation path.
+
+Historical m-2/m-3/m-4/m-11 remain open. No retuning, no STEP, no
+hardware and no SIM-10. R1 requires independent differential qualification.

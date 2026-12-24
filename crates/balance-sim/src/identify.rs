@@ -33,6 +33,8 @@ pub enum Error {
     UnsupportedFixture,
     InsufficientExcitation,
     NonConvergence,
+    BoundReached,
+    ExcessiveUncertainty,
     NonUnique,
     ModelMismatch,
 }
@@ -214,8 +216,11 @@ pub fn fit(f: Fixture, rows: &[Sample], noise: Noise) -> Result<Estimate, Error>
         .collect();
     minima.sort_by(|a, b| a.1.total_cmp(&b.1));
     let (beta, sse) = minima[0];
-    if !sse.is_finite() || beta - lo < 1e-5 || hi - beta < 1e-5 {
+    if !sse.is_finite() {
         return Err(Error::NonConvergence);
+    }
+    if beta - lo < 1e-5 || hi - beta < 1e-5 {
+        return Err(Error::BoundReached);
     }
     let n = 6.0 * rows.len() as f64;
     let limit = if noisy { 4.0 } else { 1e-12 };
@@ -230,21 +235,23 @@ pub fn fit(f: Fixture, rows: &[Sample], noise: Noise) -> Result<Estimate, Error>
         return Err(Error::NonUnique);
     }
     let h = beta * 1e-4;
-    let a = predict(f, beta - h, &times)?;
-    let b = predict(f, beta + h, &times)?;
+    let left = (beta - h).max(lo);
+    let right = (beta + h).min(hi);
+    let a = predict(f, left, &times)?;
+    let b = predict(f, right, &times)?;
     let sensitivity = (a
         .into_iter()
         .zip(b)
         .map(|(x, y)| residual(x.sample, y.sample, scales))
         .sum::<f64>())
     .sqrt()
-        / (2.0 * h);
+        / (right - left);
     if !sensitivity.is_finite() || sensitivity * beta < 1e-6 {
         return Err(Error::InsufficientExcitation);
     }
     let profile = if noisy {
         if cost(lo) <= sse + delta || cost(hi) <= sse + delta {
-            return Err(Error::NonUnique);
+            return Err(Error::BoundReached);
         }
         let edge = |mut outside: f64, mut inside: f64| {
             for _ in 0..56 {
@@ -259,7 +266,7 @@ pub fn fit(f: Fixture, rows: &[Sample], noise: Noise) -> Result<Estimate, Error>
         };
         let interval = [edge(lo, beta), edge(hi, beta)];
         if interval[1] - interval[0] > beta * 0.02 {
-            return Err(Error::NonUnique);
+            return Err(Error::ExcessiveUncertainty);
         }
         Some(interval)
     } else {
