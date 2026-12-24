@@ -53,8 +53,11 @@ fn sim08_injection_and_drop_train() {
         for force in [-1, 1] {
             let pulse = run_robust(fixture, 2000, 1, 4_100_000_000, Case::Pulse(force)).unwrap();
             assert_eq!(pulse.stop, Stop::Horizon);
-            assert!((pulse.impulse_n_s - f64::from(force) * 0.1).abs() <= 1e-6,
-                "{fixture:?} {force}: measured {}", pulse.impulse_n_s);
+            assert!(
+                (pulse.impulse_n_s - f64::from(force) * 0.1).abs() <= 1e-6,
+                "{fixture:?} {force}: measured {}",
+                pulse.impulse_n_s
+            );
             assert_eq!(pulse.comparison.len(), base.comparison.len());
             assert_eq!(pulse.comparison[1].0, MATCH_NS);
         }
