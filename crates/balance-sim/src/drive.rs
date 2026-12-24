@@ -187,9 +187,11 @@ impl Drive {
     /// True only when the field is disabled and the STEP clock is quiescent.
     /// A synchronism warning deadline is not a pending STEP.
     pub fn is_inhibited(&self) -> Result<bool, Error> {
-        Ok(inhibition_complete(self.enabled, self.clock.rate(), || {
-            self.clock.next_boundary()
-        })?)
+        Ok(inhibition_complete(
+            self.enabled,
+            self.clock.rate(),
+            || self.clock.next_boundary(),
+        )?)
     }
 
     pub const fn count(&self) -> i64 {
