@@ -46,25 +46,19 @@ fn sim08_manifest_and_uncontrolled_pulse() {
 
 #[test]
 fn sim08_injection_and_drop_train() {
-    let base = run_robust(Fixture::IdealF1, 2000, 1, 4_100_000_000, Case::Matched).unwrap();
-    let pulse = run_robust(Fixture::IdealF1, 2000, 1, 4_100_000_000, Case::Pulse(1)).unwrap();
-    assert_eq!(base.stop, Stop::Horizon);
-    // A genuine plant/control stop is a campaign result, not a passing
-    // robustness claim. Account for the supported prefix even on a fault.
-    let applied = pulse
-        .duration_ns
-        .saturating_sub(4_000_000_000)
-        .min(100_000_000);
-    assert!(applied > 0);
-    assert!((pulse.impulse_n_s - applied as f64 * 1e-9).abs() <= 1e-6);
-    assert_eq!(base.impulse_n_s, 0.0);
-    assert!(pulse.comparison.len() <= base.comparison.len());
-    assert_eq!(pulse.comparison[1].0, MATCH_NS);
-    assert!(base
-        .comparison
-        .iter()
-        .zip(&pulse.comparison)
-        .any(|(a, b)| (a.1 - b.1).abs() > 1e-5));
+    for fixture in [Fixture::IdealF1, Fixture::DynamicF6] {
+        let base = run_robust(fixture, 2000, 1, 4_100_000_000, Case::Matched).unwrap();
+        assert_eq!(base.stop, Stop::Horizon);
+        assert!(base.impulse_n_s.abs() <= 1e-6);
+        for force in [-1, 1] {
+            let pulse = run_robust(fixture, 2000, 1, 4_100_000_000, Case::Pulse(force)).unwrap();
+            assert_eq!(pulse.stop, Stop::Horizon);
+            assert!((pulse.impulse_n_s - f64::from(force) * 0.1).abs() <= 1e-6,
+                "{fixture:?} {force}: measured {}", pulse.impulse_n_s);
+            assert_eq!(pulse.comparison.len(), base.comparison.len());
+            assert_eq!(pulse.comparison[1].0, MATCH_NS);
+        }
+    }
     let missing = run_robust(Fixture::DynamicF6, 2000, 1, 4_100_000_000, Case::Drop(8)).unwrap();
     assert!(matches!(missing.stop, Stop::Control(_)));
     assert!(missing.dropped_samples > 0);

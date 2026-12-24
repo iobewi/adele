@@ -90,7 +90,7 @@ def main():
     if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], text=True).strip():
         parser.error("tracked source differs from HEAD")
     args.output.mkdir(parents=True, exist_ok=False)
-    (args.output / "manifest.json").write_text(json.dumps({"commit": sha, "seed": args.seed, "gains": GAINS, "angles": ANGLES}, indent=2))
+    (args.output / "manifest.json").write_text(json.dumps({"commit": sha, "seed": args.seed, "gains": GAINS, "angles": ANGLES, "contact_negative_control": {"fixture": "F6", "angle": 2000, "gains": [1000000, 0, 10000]}}, indent=2))
     subprocess.run(["cargo", "build", "--release", "-p", "balance-sim", "--example", "sim08_trial"], check=True)
     exe = str(Path("target/release/examples/sim08_trial").resolve())
     failed = False
@@ -109,11 +109,12 @@ def main():
                 reference = None
                 baseline_ok = False
                 for case, required in manifest:
-                    # Guard stress uses 2 degrees, not initially outside the 2.1 deg guard.
+                    # Separate PD engineering negative control, never a PID candidate.
                     if case == "contact-guard" and angle != 1500:
                         continue
-                    prefix = args.output / f"{fixture}-{angle}-{case}"
-                    r = subprocess.run([exe, fixture, case, str(angle), str(args.seed), str(prefix)], capture_output=True, text=True)
+                    actual_angle = 2000 if case == "contact-guard" else angle
+                    prefix = args.output / f"{fixture}-{actual_angle}-{case}"
+                    r = subprocess.run([exe, fixture, case, str(actual_angle), str(args.seed), str(prefix)], capture_output=True, text=True)
                     fields = r.stdout.strip().split(";")
                     classification = screen.trajectory(SimpleNamespace(returncode=r.returncode, stdout=";".join(fields[:18])))
                     trace, grid = Path(str(prefix)+".trace"), Path(str(prefix)+".grid")
@@ -122,7 +123,10 @@ def main():
                     mandatory = required == "true" or case in ("nominal", "matched", "pulse+1", "pulse-1")
                     if case == "matched":
                         reference = grid
-                        baseline_ok = classification == "TRAJECTORY_PASS"
+                        baseline_ok = (classification == "TRAJECTORY_PASS" and len(fields) == 20
+                                       and abs(float(fields[18])) <= 1e-6)
+                        if not baseline_ok:
+                            classification = "TRAJECTORY_FAIL"
                     elif case.startswith("pulse") and reference and reference.exists() and grid.exists():
                         try:
                             peak, recovery, complete = paired(reference, grid)
@@ -142,12 +146,16 @@ def main():
                     if case == "drop8" and (len(fields) != 20 or not fields[0].startswith("Control(") or int(fields[19]) == 0):
                         classification = "TRAJECTORY_FAIL"
                         mandatory = True
+                    if case == "contact-guard":
+                        mandatory = True
+                        classification = ("PROTECTION_PASS" if r.returncode == 0 and len(fields) == 20
+                                          and fields[0] == "Contact" else "TRAJECTORY_FAIL")
                     checksum = compress(trace)
                     grid_hash = compress(grid, keep=case == "matched")
-                    failed |= (not checksum or classification not in ("TRAJECTORY_PASS", "TRAJECTORY_FAIL")
-                               or (mandatory and classification != "TRAJECTORY_PASS" and case != "drop8")
+                    failed |= (not checksum or classification not in ("TRAJECTORY_PASS", "TRAJECTORY_FAIL", "PROTECTION_PASS")
+                               or (mandatory and classification not in ("TRAJECTORY_PASS", "PROTECTION_PASS") and case != "drop8")
                                or (case == "drop8" and mandatory))
-                    writer.writerow([fixture, angle, case, mandatory, classification, modal_pass, peak, recovery, r.stdout.strip(), r.stderr.strip(), checksum, grid_hash])
+                    writer.writerow([fixture, actual_angle, case, mandatory, classification, modal_pass, peak, recovery, r.stdout.strip(), r.stderr.strip(), checksum, grid_hash])
                     stream.flush()
                 if reference and reference.exists():
                     reference.unlink()

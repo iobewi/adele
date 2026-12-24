@@ -1,6 +1,6 @@
 //! Nominal causal closed loop. True kinematics are used only by the virtual IMU
 //! and diagnostic recorder; motor demand comes only from the production adapter.
-use super::robustness::{self, Case, MATCH_NS, PULSE_START_NS};
+use super::robustness::{self, Case, MATCH_NS, PULSE_END_NS, PULSE_START_NS};
 #[cfg(test)]
 use super::{mechanics, motor, schedule, SLEW_RAD_S2};
 use super::{Fixture, Gains, FREQUENCY_HZ, MAX_STEPS_S};
@@ -69,7 +69,8 @@ pub struct Trial {
     /// Diagnostic approximation, not a continuous-time upper bound.
     pub torque_bound_ns: u64,
     pub trace: Vec<Trace>,
-    /// Actually integrated axle-force impulse, not the requested pulse.
+    /// Axle-force impulse inferred from the physical momentum balance.
+    /// Only evaluated in the nominal matched/pulse fixtures over [4,4.1] s.
     pub impulse_n_s: f64,
     pub dropped_samples: u32,
     /// Common physical-time grid for matched R2 trajectories only.
@@ -93,6 +94,27 @@ fn truth(model: &Mechanics, state: State, point: Point) -> Result<Ideal> {
         model,
         Kinematics::from_supported(state, point.mechanics)?,
     )?)
+}
+
+// Nominal F1/F6 have no external drag or body moment. Combine the two
+// Lagrange momentum equations so all wheel/body reaction torques cancel:
+// H = p_x + p_theta/r, dH/dt = F + m*p*(g-v*omega)/r.
+// Evaluate only from physical state and model parameters, never requested force.
+fn pulse_balance(model: &Mechanics, state: State) -> (f64, f64) {
+    let p = model.parameters();
+    let m = p.body_mass_kg.value;
+    let r = p.wheel_radius_m.value;
+    let l = p.com_height_m.value;
+    let a = p.com_forward_m.value;
+    let (sin, cos) = state.pitch_rad.sin_cos();
+    let b = m * (l * cos - a * sin);
+    let mass = m + p.wheel_mass_kg.value + p.wheel_inertia_kg_m2.value / (r * r);
+    let inertia = p.body_inertia_com_kg_m2.value + m * (l * l + a * a);
+    let v = state.velocity_m_s;
+    let omega = state.pitch_rate_rad_s;
+    let h = mass * v + b * omega + (b * v + inertia * omega) / r;
+    let gravity = m * (a * cos + l * sin) * (p.gravity_m_s2.value - v * omega) / r;
+    (h, gravity)
 }
 
 fn torque_bound(point: Point) -> bool {
@@ -529,7 +551,8 @@ pub fn run(
     run_configured(fixture, gains, angle_mdeg, seed, horizon_ns, Case::Nominal)
 }
 
-/// Execute a registered sensitivity case with the frozen production gains.
+/// Execute a registered sensitivity case with the frozen production gains,
+/// except the explicitly named PD contact negative control.
 pub fn run_robust(
     fixture: Fixture,
     angle_mdeg: i32,
@@ -537,14 +560,17 @@ pub fn run_robust(
     horizon_ns: u64,
     case: Case,
 ) -> Result<Trial> {
-    run_configured(
-        fixture,
-        robustness::frozen_gains(fixture),
-        angle_mdeg,
-        seed,
-        horizon_ns,
-        case,
-    )
+    // Explicit engineering negative control, never a selected PID trial.
+    let gains = if case == Case::ContactGuard {
+        Gains {
+            kp: balance_control::Gain::new(1, 1),
+            ki: balance_control::Gain::new(0, 1),
+            kd: balance_control::Gain::new(1, 100),
+        }
+    } else {
+        robustness::frozen_gains(fixture)
+    };
+    run_configured(fixture, gains, angle_mdeg, seed, horizon_ns, case)
 }
 
 fn run_configured(
@@ -653,7 +679,13 @@ fn run_configured(
         };
         let interval_ns = segment.time_ns - at;
         let dt = interval_ns as f64 * 1e-9;
-        result.impulse_n_s += inputs.loads.axle_force_n * dt;
+        // The common grid splits both pulse endpoints exactly. Infer the
+        // actual impulse on the supported prefix, including a terminal knot.
+        if case.matched() && elapsed >= PULSE_START_NS && elapsed < PULSE_END_NS {
+            let (h0, g0) = pulse_balance(&model, state);
+            let (h1, g1) = pulse_balance(&model, segment.state);
+            result.impulse_n_s += h1 - h0 - (g0 + g1) * dt * 0.5;
+        }
         if demand.unsigned_abs() == MAX_STEPS_S as u32 {
             result.speed_bound_ns += interval_ns;
         }
@@ -860,15 +892,8 @@ mod tests {
 
     #[test]
     fn sim08_contact_guard_and_late_delivery() {
-        let pd = Gains {
-            kp: Gain::new(1, 1),
-            ki: Gain::new(0, 1),
-            kd: Gain::new(1, 100),
-        };
-        // Negative control to exercise the guard, not a selected gain set.
-        let contact = run_configured(
+        let contact = run_robust(
             Fixture::DynamicF6,
-            pd,
             2000,
             1,
             3_000_000_000,
