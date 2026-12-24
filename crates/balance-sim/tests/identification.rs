@@ -341,3 +341,45 @@ fn sim09_bound_residual_and_uncertainty() {
     }
     assert_eq!(identify::fit(f, &rows, noisy), Err(Error::ModelMismatch));
 }
+
+#[test]
+fn sim10_identification_admission_boundaries() {
+    let (f, rows) = anchored_rows(4.0 * 9.80665, 0.05, 0.0);
+    let clean = Noise {
+        gyro_sigma: 0.0,
+        accel_sigma: 0.0,
+    };
+    assert!(identify::fit(f, &rows, clean).is_ok());
+    let mut bad = rows.clone();
+    bad[0].time_ns = 1;
+    assert_eq!(identify::fit(f, &bad, clean), Err(Error::InvalidInput));
+    bad = rows.clone();
+    bad.last_mut().unwrap().time_ns -= 1;
+    assert_eq!(identify::fit(f, &bad, clean), Err(Error::InvalidInput));
+    for nonfinite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        bad = rows.clone();
+        bad[3].accel_m_s2[0] = nonfinite;
+        assert_eq!(identify::fit(f, &bad, clean), Err(Error::InvalidInput));
+        bad = rows.clone();
+        bad[3].gyro_rad_s[1] = nonfinite;
+        assert_eq!(identify::fit(f, &bad, clean), Err(Error::InvalidInput));
+    }
+    for (accel_sigma, gyro_sigma) in [(0.0, 0.002), (0.02, 0.0)] {
+        assert_eq!(
+            identify::fit(f, &rows, Noise { gyro_sigma, accel_sigma }),
+            Err(Error::InvalidInput)
+        );
+    }
+    for angle in [-0.3, 0.3] {
+        assert_eq!(identify::fit(fixture(angle), &rows, clean), Err(Error::InvalidInput));
+    }
+    for angle in [-0.0049, 0.0049] {
+        let (f, rows) = anchored_rows(4.0 * 9.80665, angle, 0.0);
+        assert_eq!(identify::fit(f, &rows, clean), Err(Error::InsufficientExcitation));
+    }
+    for angle in [-0.005, 0.005] {
+        let (f, rows) = anchored_rows(4.0 * 9.80665, angle, 0.0);
+        let estimate = identify::fit(f, &rows, clean).unwrap();
+        assert!((estimate.beta - 39.2266).abs() < 1e-4);
+    }
+}

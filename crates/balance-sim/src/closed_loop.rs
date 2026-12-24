@@ -33,19 +33,23 @@ impl Gains {
         self.kp.is_valid() && self.ki.is_valid() && self.kd.is_valid() && self.ki.numerator > 0
     }
 
+    fn configuration(self) -> Config {
+        Config {
+            kp: self.kp,
+            kd: self.kd,
+            max_steps_s: MAX_STEPS_S,
+            max_abs_angle_mdeg: 30_000,
+            max_sample_age_us: 7000,
+            min_interval_us: 1000,
+            max_interval_us: 5000,
+            motor_sign: -1,
+        }
+    }
+
     pub fn adapter(self) -> Result<Adapter, Fault> {
         Adapter::new(
             0,
-            Config {
-                kp: self.kp,
-                kd: self.kd,
-                max_steps_s: MAX_STEPS_S,
-                max_abs_angle_mdeg: 30_000,
-                max_sample_age_us: 7000,
-                min_interval_us: 1000,
-                max_interval_us: 5000,
-                motor_sign: -1,
-            },
+            self.configuration(),
             EstimatorConfig::default(),
             Calibration::IDENTITY,
             Mounting::IDENTITY,

@@ -10,12 +10,9 @@ import scipy
 
 import numpy as np
 from scipy.integrate import solve_ivp
-from sim09_checks import (TRAIN, HELD, SEEDS, SCALE_FACTORS, scale_parameters,
+from sim09_checks import (G, BETA, WRONG, TRAIN, HELD, SEEDS, SCALE_FACTORS, scale_parameters,
                           i1_gate, estimate_pass, i2_gate, prediction_gate, angle_consistency)
 
-G = 9.80665
-BETA = 4 * G
-WRONG = 1.2 * BETA
 T_NS = np.r_[np.arange(84, dtype=np.int64)*1_000_000_000//416, 200_000_000]
 T = T_NS * 1e-9
 SIGMA = np.array([.02]*3+[.002]*3)

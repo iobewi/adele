@@ -1,6 +1,10 @@
 """Pure, short SIM-09 campaign gates (no numerical-solver dependency)."""
 import math
 
+G = 9.80665
+BETA = 4 * G
+WRONG = 1.2 * BETA
+
 TRAIN = (-.15, -.05, .05, .15)
 HELD = (-.2, -.1, .1, .2)
 SEEDS = tuple(range(91001, 91021))

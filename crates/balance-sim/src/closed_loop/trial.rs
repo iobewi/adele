@@ -224,12 +224,17 @@ fn initialize_configured(
             Event::Applied(command) => Some(*command),
             _ => None,
         }) {
-            if command != VelocityCommand::ZERO {
-                return Err("first armed command is not zero".into());
-            }
+            require_first_zero(command)?;
             return Ok((adapter, pipeline, arm_ns, at));
         }
     }
+}
+
+fn require_first_zero(command: VelocityCommand) -> Result<()> {
+    if command != VelocityCommand::ZERO {
+        return Err("first armed command is not zero".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -602,14 +607,7 @@ pub fn run_synthetic_beta(
         return Err("invalid conditional beta".into());
     }
     let mut setup = robustness::setup(fixture, seed, Case::Nominal)?;
-    let mut p = setup.model.parameters().clone();
-    let m = p.body_mass_kg.value;
-    let l = p.com_height_m.value;
-    let a = p.com_forward_m.value;
-    p.body_inertia_com_kg_m2 = crate::mechanics::Quantity::synthetic(
-        m * p.gravity_m_s2.value * l / beta - m * (l * l + a * a),
-    );
-    setup.model = Mechanics::new(p)?;
+    setup.model = conditional_beta_model(&setup.model, beta)?;
     run_with_setup(
         fixture,
         robustness::frozen_gains(fixture),
@@ -619,6 +617,31 @@ pub fn run_synthetic_beta(
         setup,
         seed,
     )
+}
+
+fn conditional_beta_model(model: &Mechanics, beta: f64) -> Result<Mechanics> {
+    let mut p = model.parameters().clone();
+    let m = p.body_mass_kg.value;
+    let l = p.com_height_m.value;
+    let a = p.com_forward_m.value;
+    p.body_inertia_com_kg_m2 = crate::mechanics::Quantity::synthetic(
+        m * p.gravity_m_s2.value * l / beta - m * (l * l + a * a),
+    );
+    Mechanics::new(p).map_err(Into::into)
+}
+
+fn advance_calendar_event(
+    actuator: &mut Actuator,
+    adapter: &Adapter,
+    inputs: Inputs<'_>,
+    state: State,
+    start: u64,
+    end: u64,
+) -> Result<Segment> {
+    let watchdog = adapter
+        .watchdog_deadline_ns()?
+        .is_some_and(|deadline| deadline == end);
+    actuator.advance(inputs, state, start, end, watchdog)
 }
 
 fn run_with_setup(
@@ -703,12 +726,9 @@ fn run_with_setup(
         if next <= at {
             return Err("nonprogressing event calendar".into());
         }
-        let watchdog = adapter
-            .watchdog_deadline_ns()?
-            .is_some_and(|deadline| deadline == next);
         let demand = adapter.demand().map(common_rate).transpose()?.unwrap_or(0);
         let initial_rate = actuator.rate();
-        let segment = match actuator.advance(inputs, state, at, next, watchdog) {
+        let segment = match advance_calendar_event(&mut actuator, &adapter, inputs, state, at, next) {
             Ok(segment) => segment,
             Err(error)
                 if error
@@ -898,6 +918,75 @@ fn run_with_setup(
 mod tests {
     use super::*;
     use balance_control::Gain;
+
+    #[test]
+    fn sim10_watchdog_precedes_dynamic_step() {
+        let model = mechanics().unwrap();
+        let state = State::default();
+        let fixture = Fixture::DynamicF6;
+        let motor = motor(fixture).unwrap();
+        let (adapter, _, _, _) = initialize(&model, state, robustness::frozen_gains(fixture), 1).unwrap();
+        let deadline = adapter.watchdog_deadline_ns().unwrap().unwrap();
+        let start = deadline - 1_000_000;
+        let inputs = Inputs {
+            model: &model,
+            motor: &motor,
+            slew: SLEW_RAD_S2,
+            loads: ExternalLoads::default(),
+            right_loads: ExternalLoads::default(),
+        };
+        let mut drive = Drive::synchronized(&model, &motor, state, start, MAX_STEPS_S).unwrap();
+        drive.authorize(true, 1000).unwrap();
+        assert_eq!(drive.next_boundary_ns().unwrap(), Some(deadline));
+        let mut actuator = Actuator::Dynamic(drive);
+        let segment = advance_calendar_event(&mut actuator, &adapter, inputs, state, start, deadline).unwrap();
+        assert!(segment.stop.is_none());
+        let Actuator::Dynamic(drive) = actuator else { unreachable!() };
+        assert_eq!(drive.count(), 0);
+        assert!(drive.is_inhibited().unwrap());
+        // Negative witness: without an inhibit the coincident STEP executes.
+        let mut drive = Drive::synchronized(&model, &motor, state, start, MAX_STEPS_S).unwrap();
+        drive.authorize(true, 1000).unwrap();
+        let mut actuator = Actuator::Dynamic(drive);
+        actuator.advance(inputs, state, start, deadline, false).unwrap();
+        let Actuator::Dynamic(drive) = actuator else { unreachable!() };
+        assert_eq!(drive.count(), 1);
+    }
+
+    #[test]
+    fn sim10_closed_loop_safeguards() {
+        for fixture in [Fixture::IdealF1, Fixture::DynamicF6] {
+            let config = robustness::frozen_gains(fixture).configuration();
+            assert_eq!(config.max_abs_angle_mdeg, 30_000);
+            assert_eq!(config.max_sample_age_us, 7000);
+        }
+        assert!(require_first_zero(VelocityCommand::ZERO).is_ok());
+        for command in [
+            VelocityCommand { left_steps_s: 1, right_steps_s: 0 },
+            VelocityCommand { left_steps_s: 0, right_steps_s: -1 },
+        ] {
+            assert!(require_first_zero(command).is_err());
+        }
+    }
+
+    #[test]
+    fn sim10_conditional_beta_inertia() {
+        let model = mechanics().unwrap();
+        for (beta, expected) in [(39.2266, 0.03), (47.07192, 0.0175)] {
+            let derived = conditional_beta_model(&model, beta).unwrap();
+            let p = derived.parameters();
+            assert!((p.body_inertia_com_kg_m2.value - expected).abs() < 1e-12);
+            let mut reference = model.parameters().clone();
+            reference.body_inertia_com_kg_m2 = p.body_inertia_com_kg_m2;
+            assert_eq!(&reference, p);
+        }
+        let mut p = model.parameters().clone();
+        p.com_forward_m = crate::mechanics::Quantity::synthetic(0.02);
+        let shifted = Mechanics::new(p).unwrap();
+        let derived = conditional_beta_model(&shifted, 39.2266).unwrap();
+        assert!((derived.parameters().body_inertia_com_kg_m2.value - 0.0292).abs() < 1e-12);
+        assert!(conditional_beta_model(&model, 100.0).is_err());
+    }
 
     #[test]
     fn sim07_torque_occupancy_includes_both_limits() {

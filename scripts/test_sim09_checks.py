@@ -1,10 +1,15 @@
 """Short dependency-free gate regressions; no identification campaign in CI."""
 import unittest
-from sim09_checks import (TRAIN, HELD, SEEDS, scale_parameters, i1_gate,
+from sim09_checks import (BETA, WRONG, TRAIN, HELD, SEEDS, scale_parameters, i1_gate,
                           i2_gate, prediction_gate, angle_consistency)
 
 
 class Gates(unittest.TestCase):
+    def test_frozen_wrong_reference(self):
+        self.assertAlmostEqual(BETA, 39.2266, places=12)
+        self.assertAlmostEqual(WRONG, 47.07192, places=12)
+        self.assertAlmostEqual(WRONG / BETA, 1.2, places=12)
+
     def test_scale_and_profile(self):
         p = (2., .5, .001, .03, .15, .04)
         self.assertEqual(scale_parameters(p, 2), (4., 1., .002, .06, .15, .08))
