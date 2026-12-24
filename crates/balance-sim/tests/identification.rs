@@ -200,10 +200,19 @@ fn anchored_rows(beta: f64, angle: f64, sx: f64) -> (Fixture, Vec<Sample>) {
         offset_x_m: sx,
         ..fixture(angle)
     };
-    (f, observe(&model, Plant::Constrained {
-        model: &model,
-        mode: Mode::Anchored { loads: Loads::default() },
-    }, angle))
+    (
+        f,
+        observe(
+            &model,
+            Plant::Constrained {
+                model: &model,
+                mode: Mode::Anchored {
+                    loads: Loads::default(),
+                },
+            },
+            angle,
+        ),
+    )
 }
 
 fn independent_cost(f: Fixture, beta: f64, rows: &[Sample], noise: Noise) -> f64 {
@@ -224,9 +233,21 @@ fn sim09_non_nominal_ratio_and_offset() {
     // All truth parameters remain in the forward fixture only.
     for (beta, angle, sx) in [(20.0, -0.05, 0.03), (50.0, 0.15, -0.04), (60.0, -0.1, 0.02)] {
         let (f, rows) = anchored_rows(beta, angle, sx);
-        let estimate = identify::fit(f, &rows, Noise { gyro_sigma: 0.0, accel_sigma: 0.0 }).unwrap();
+        let estimate = identify::fit(
+            f,
+            &rows,
+            Noise {
+                gyro_sigma: 0.0,
+                accel_sigma: 0.0,
+            },
+        )
+        .unwrap();
         assert!((estimate.beta / beta - 1.0).abs() < 1e-6);
-        for (p, r) in identify::predict(f, beta, &times()).unwrap().iter().zip(rows) {
+        for (p, r) in identify::predict(f, beta, &times())
+            .unwrap()
+            .iter()
+            .zip(rows)
+        {
             for axis in 0..3 {
                 assert!((p.sample.accel_m_s2[axis] - r.accel_m_s2[axis]).abs() < 1e-8);
                 assert!((p.sample.gyro_rad_s[axis] - r.gyro_rad_s[axis]).abs() < 1e-8);
@@ -238,7 +259,10 @@ fn sim09_non_nominal_ratio_and_offset() {
 #[test]
 fn sim09_noisy_fit_likelihood_and_profile() {
     let (f, mut rows) = anchored_rows(50.0, 0.15, 0.0);
-    let noise = Noise { gyro_sigma: 0.002, accel_sigma: 0.02 };
+    let noise = Noise {
+        gyro_sigma: 0.002,
+        accel_sigma: 0.02,
+    };
     // Deterministic nonzero six-axis residuals, not a statistical qualification.
     for (i, row) in rows.iter_mut().enumerate() {
         for axis in 0..3 {
@@ -267,8 +291,10 @@ fn sim09_noisy_fit_likelihood_and_profile() {
     let mut ss = 0.0;
     for (x, y) in a.iter().zip(b) {
         for axis in 0..3 {
-            ss += ((x.sample.accel_m_s2[axis] - y.sample.accel_m_s2[axis]) / noise.accel_sigma).powi(2);
-            ss += ((x.sample.gyro_rad_s[axis] - y.sample.gyro_rad_s[axis]) / noise.gyro_sigma).powi(2);
+            ss += ((x.sample.accel_m_s2[axis] - y.sample.accel_m_s2[axis]) / noise.accel_sigma)
+                .powi(2);
+            ss += ((x.sample.gyro_rad_s[axis] - y.sample.gyro_rad_s[axis]) / noise.gyro_sigma)
+                .powi(2);
         }
     }
     assert!((estimate.whitened_sensitivity - ss.sqrt() / (2.0 * h)).abs() < 1e-6);
@@ -277,15 +303,39 @@ fn sim09_noisy_fit_likelihood_and_profile() {
 #[test]
 fn sim09_bound_residual_and_uncertainty() {
     let f = fixture(0.05);
-    let rows: Vec<_> = identify::predict(f, 5.0, &times()).unwrap().into_iter().map(|p| p.sample).collect();
-    let clean = Noise { gyro_sigma: 0.0, accel_sigma: 0.0 };
+    let rows: Vec<_> = identify::predict(f, 5.0, &times())
+        .unwrap()
+        .into_iter()
+        .map(|p| p.sample)
+        .collect();
+    let clean = Noise {
+        gyro_sigma: 0.0,
+        accel_sigma: 0.0,
+    };
     assert_eq!(identify::fit(f, &rows, clean), Err(Error::BoundReached));
-    let rows: Vec<_> = identify::predict(f, 99.999, &times()).unwrap().into_iter().map(|p| p.sample).collect();
-    let noisy = Noise { gyro_sigma: 0.002, accel_sigma: 0.02 };
+    let rows: Vec<_> = identify::predict(f, 99.999, &times())
+        .unwrap()
+        .into_iter()
+        .map(|p| p.sample)
+        .collect();
+    let noisy = Noise {
+        gyro_sigma: 0.002,
+        accel_sigma: 0.02,
+    };
     assert_eq!(identify::fit(f, &rows, noisy), Err(Error::BoundReached));
     let (f, mut rows) = anchored_rows(39.2266, 0.05, 0.0);
     // The noise-only profile is interior but wider than the existing 2% gate.
-    assert_eq!(identify::fit(f, &rows, Noise { gyro_sigma: 0.01, accel_sigma: 0.1 }), Err(Error::ExcessiveUncertainty));
+    assert_eq!(
+        identify::fit(
+            f,
+            &rows,
+            Noise {
+                gyro_sigma: 0.01,
+                accel_sigma: 0.1
+            }
+        ),
+        Err(Error::ExcessiveUncertainty)
+    );
     for r in &mut rows {
         r.accel_m_s2[1] = noisy.accel_sigma * 24.6_f64.sqrt();
     }
