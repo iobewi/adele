@@ -727,8 +727,15 @@ fn run_with_setup(
             return Err("nonprogressing event calendar".into());
         }
         #[cfg(test)]
-        let watchdog_witness =
-            tests::inject_watchdog_witness(&mut actuator, &adapter, inputs, state, at, next);
+        let watchdog_witness = if let Some((witness_state, witness_point)) =
+            tests::inject_watchdog_witness(&mut actuator, &adapter, inputs, state, at, next)
+        {
+            state = witness_state;
+            point = witness_point;
+            true
+        } else {
+            false
+        };
         let demand = adapter.demand().map(common_rate).transpose()?.unwrap_or(0);
         let initial_rate = actuator.rate();
         let segment = match advance_calendar_event(&mut actuator, &adapter, inputs, state, at, next)
@@ -941,11 +948,11 @@ mod tests {
         state: State,
         at: u64,
         next: u64,
-    ) -> bool {
+    ) -> Option<(State, Point)> {
         if WATCHDOG_WITNESS.get() != Some(false)
             || adapter.watchdog_deadline_ns().unwrap() != Some(next)
         {
-            return false;
+            return None;
         }
         // The loop chose the real watchdog deadline; arrange a pulse with
         // exactly that timestamp without substituting the loop's advance call.
@@ -965,11 +972,12 @@ mod tests {
             )
             .unwrap();
         assert!(prefix.termination.is_none());
-        assert_eq!(prefix.state, state);
+        // The authorized field may already accelerate the rotor before
+        // its first STEP. Preserve that actual test-fixture prefix.
         assert_eq!(drive.count(), 0);
         assert_eq!(drive.next_boundary_ns().unwrap(), Some(next));
         *actuator = Actuator::Dynamic(drive);
-        true
+        Some((prefix.state, prefix.sample))
     }
 
     pub(super) fn check_watchdog_witness(actuator: &Actuator) {
