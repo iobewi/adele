@@ -20,8 +20,13 @@ No retuning, physical tests, STEP import, neural supervisor or merge is authoriz
   Preserve all 205 preceding repository mutations. The independent qualifier
   must account for every mandated non-equivalent mutant (D1); a score alone
   does not satisfy D1. No blanket equivalence exemption.
-- CI continues to execute short regressions and mutation probes, not gain search,
-  physical-model validation or identification campaigns.
+- Automatic CI runs only the ordinary Rust/Python regression tests, formatting,
+  strict lint/documentation checks and host/embedded builds. All 219 mutation
+  probes and full gain-search, physical-model validation, identification and
+  reproducibility campaigns are reserved for the independent qualifier in the
+  maintainer's local environment. This supersedes historical CI descriptions
+  in the preceding stage notes; no mutation scripts or acceptance criteria
+  are removed.
 
 ## Independent qualification matrix
 

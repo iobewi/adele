@@ -9,6 +9,8 @@ permissions:
 jobs:
   host:
     runs-on: ubuntu-latest
+    # Independent mutation, gain-search, identification and validation campaigns
+    # run locally under the qualification mandate, never in automatic CI.
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,17 +27,9 @@ jobs:
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo test -p balance-sim --test mechanics -- --nocapture
-      - run: python3 scripts/sim03-mutations.py
-      - run: python3 scripts/sim04-mutations.py
       - run: cargo test -p balance-sim --test sensor -- --nocapture
-      - run: python3 scripts/sim05-mutations.py
-      - run: python3 scripts/sim06-mutations.py
       - run: python3 scripts/test_sim07_screen.py
-      - run: python3 scripts/sim07-mutations.py
-      - run: python3 scripts/sim08-mutations.py
       - run: python3 scripts/test_sim09_checks.py
-      - run: python3 scripts/sim09-mutations.py
-      - run: python3 scripts/sim10-mutations.py
       - run: cargo test -p pid-core --test observability -- --nocapture
       - run: cargo test --release --workspace
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
