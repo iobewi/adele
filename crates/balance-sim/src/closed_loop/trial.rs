@@ -585,6 +585,49 @@ fn run_configured(
         return Err("invalid nominal trial".into());
     }
     let setup = robustness::setup(fixture, seed, case)?;
+    run_with_setup(fixture, gains, angle_mdeg, horizon_ns, case, setup, seed)
+}
+
+/// Exploratory comparison only: hold synthetic m, l and all other known
+/// parameters fixed, and conditionally map beta to body inertia. The ratio
+/// alone does NOT identify inertia on an unknown physical robot.
+pub fn run_synthetic_beta(
+    fixture: Fixture,
+    angle_mdeg: i32,
+    seed: u64,
+    horizon_ns: u64,
+    beta: f64,
+) -> Result<Trial> {
+    if !beta.is_finite() || beta <= 0.0 {
+        return Err("invalid conditional beta".into());
+    }
+    let mut setup = robustness::setup(fixture, seed, Case::Nominal)?;
+    let mut p = setup.model.parameters().clone();
+    let m = p.body_mass_kg.value;
+    let l = p.com_height_m.value;
+    let a = p.com_forward_m.value;
+    p.body_inertia_com_kg_m2 = crate::mechanics::Quantity::synthetic(
+        m * p.gravity_m_s2.value * l / beta - m * (l*l + a*a),
+    );
+    setup.model = Mechanics::new(p)?;
+    run_with_setup(
+        fixture, robustness::frozen_gains(fixture), angle_mdeg, horizon_ns,
+        Case::Nominal, setup, seed,
+    )
+}
+
+fn run_with_setup(
+    fixture: Fixture,
+    gains: Gains,
+    angle_mdeg: i32,
+    horizon_ns: u64,
+    case: Case,
+    setup: robustness::Setup,
+    seed: u64,
+) -> Result<Trial> {
+    if horizon_ns == 0 || horizon_ns > super::HORIZON_NS || angle_mdeg.unsigned_abs() > 30_000 {
+        return Err("invalid nominal trial".into());
+    }
     let model = setup.model;
     let motor = setup.motor;
     let mut inputs = Inputs {

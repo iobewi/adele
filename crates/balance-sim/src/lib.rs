@@ -12,6 +12,7 @@ pub mod closed_loop;
 pub mod constraint;
 pub mod control_adapter;
 pub mod drive;
+pub mod identify;
 pub mod integrator;
 pub mod mechanics;
 pub mod motor;
