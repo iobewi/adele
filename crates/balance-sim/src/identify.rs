@@ -130,33 +130,49 @@ pub fn predict(f: Fixture, beta: f64, times: &[u64]) -> Result<Vec<Prediction>, 
         if !theta.is_finite() || theta.abs() >= std::f64::consts::FRAC_PI_3 {
             return Err(Error::UnsupportedFixture);
         }
-        result.push(Prediction { pitch_rad: theta, sample });
+        result.push(Prediction {
+            pitch_rad: theta,
+            sample,
+        });
     }
     Ok(result)
 }
 
 fn residual(a: Sample, b: Sample, scales: [f64; 2]) -> f64 {
-    a.accel_m_s2.into_iter().zip(b.accel_m_s2)
-        .map(|(x, y)| ((x-y)/scales[0]).powi(2))
-        .chain(a.gyro_rad_s.into_iter().zip(b.gyro_rad_s)
-            .map(|(x, y)| ((x-y)/scales[1]).powi(2)))
+    a.accel_m_s2
+        .into_iter()
+        .zip(b.accel_m_s2)
+        .map(|(x, y)| ((x - y) / scales[0]).powi(2))
+        .chain(
+            a.gyro_rad_s
+                .into_iter()
+                .zip(b.gyro_rad_s)
+                .map(|(x, y)| ((x - y) / scales[1]).powi(2)),
+        )
         .sum()
 }
 
 fn objective(f: Fixture, beta: f64, times: &[u64], rows: &[Sample], scales: [f64; 2]) -> f64 {
     predict(f, beta, times).map_or(f64::INFINITY, |p| {
-        p.into_iter().zip(rows).map(|(a, b)| residual(a.sample, *b, scales)).sum()
+        p.into_iter()
+            .zip(rows)
+            .map(|(a, b)| residual(a.sample, *b, scales))
+            .sum()
     })
 }
 
 fn minimum(cost: &impl Fn(f64) -> f64, mut lo: f64, mut hi: f64) -> f64 {
     // Independent bounded searches, with no derivative or truth initialization.
     for _ in 0..64 {
-        let a = lo + (hi-lo)/3.0;
-        let b = hi - (hi-lo)/3.0;
-        if cost(a) < cost(b) { hi = b; } else { lo = a; }
+        let a = lo + (hi - lo) / 3.0;
+        let b = hi - (hi - lo) / 3.0;
+        if cost(a) < cost(b) {
+            hi = b;
+        } else {
+            lo = a;
+        }
     }
-    (lo+hi)/2.0
+    (lo + hi) / 2.0
 }
 
 /// Fit one supported 0.2 s anchored fall. Noise is an explicit conditional
@@ -165,63 +181,94 @@ pub fn fit(f: Fixture, rows: &[Sample], noise: Noise) -> Result<Estimate, Error>
     validate_fixture(f)?;
     let times: Vec<_> = rows.iter().map(|r| r.time_ns).collect();
     validate_times(&times)?;
-    if !rows.iter().all(|r| r.accel_m_s2.iter().chain(&r.gyro_rad_s).all(|x| x.is_finite()))
-        || ![noise.accel_sigma, noise.gyro_sigma].iter().all(|x| x.is_finite() && *x >= 0.0)
+    if !rows.iter().all(|r| {
+        r.accel_m_s2
+            .iter()
+            .chain(&r.gyro_rad_s)
+            .all(|x| x.is_finite())
+    }) || ![noise.accel_sigma, noise.gyro_sigma]
+        .iter()
+        .all(|x| x.is_finite() && *x >= 0.0)
         || (noise.accel_sigma == 0.0) != (noise.gyro_sigma == 0.0)
     {
         return Err(Error::InvalidInput);
     }
     let noisy = noise.accel_sigma > 0.0;
-    let scales = if noisy { [noise.accel_sigma, noise.gyro_sigma] } else { [1.0, 1.0] };
+    let scales = if noisy {
+        [noise.accel_sigma, noise.gyro_sigma]
+    } else {
+        [1.0, 1.0]
+    };
     if f.initial_pitch_rad.abs() < 0.005 {
         return Err(Error::InsufficientExcitation);
     }
     let cost = |b| objective(f, b, &times, rows, scales);
     let [lo, hi] = BETA_BOUNDS;
-    let mut minima: Vec<_> = (0..8).map(|i| {
-        let left = lo + (hi-lo)*f64::from(i)/8.0;
-        let right = lo + (hi-lo)*f64::from(i+1)/8.0;
-        let b = minimum(&cost, left, right);
-        (b, cost(b))
-    }).collect();
-    minima.sort_by(|a,b| a.1.total_cmp(&b.1));
+    let mut minima: Vec<_> = (0..8)
+        .map(|i| {
+            let left = lo + (hi - lo) * f64::from(i) / 8.0;
+            let right = lo + (hi - lo) * f64::from(i + 1) / 8.0;
+            let b = minimum(&cost, left, right);
+            (b, cost(b))
+        })
+        .collect();
+    minima.sort_by(|a, b| a.1.total_cmp(&b.1));
     let (beta, sse) = minima[0];
-    if !sse.is_finite() || beta-lo < 1e-5 || hi-beta < 1e-5 {
+    if !sse.is_finite() || beta - lo < 1e-5 || hi - beta < 1e-5 {
         return Err(Error::NonConvergence);
     }
     let n = 6.0 * rows.len() as f64;
     let limit = if noisy { 4.0 } else { 1e-12 };
-    if sse/n > limit {
+    if sse / n > limit {
         return Err(Error::ModelMismatch);
     }
     let delta = if noisy { 3.841_459 } else { 1e-9 };
-    if minima.iter().any(|&(b,c)| (b-beta).abs() > beta*0.01 && c <= sse+delta) {
+    if minima
+        .iter()
+        .any(|&(b, c)| (b - beta).abs() > beta * 0.01 && c <= sse + delta)
+    {
         return Err(Error::NonUnique);
     }
-    let h = beta*1e-4;
-    let a = predict(f, beta-h, &times)?;
-    let b = predict(f, beta+h, &times)?;
-    let sensitivity = (a.into_iter().zip(b)
-        .map(|(x,y)| residual(x.sample,y.sample,scales)).sum::<f64>()).sqrt()/(2.0*h);
-    if !sensitivity.is_finite() || sensitivity*beta < 1e-6 {
+    let h = beta * 1e-4;
+    let a = predict(f, beta - h, &times)?;
+    let b = predict(f, beta + h, &times)?;
+    let sensitivity = (a
+        .into_iter()
+        .zip(b)
+        .map(|(x, y)| residual(x.sample, y.sample, scales))
+        .sum::<f64>())
+    .sqrt()
+        / (2.0 * h);
+    if !sensitivity.is_finite() || sensitivity * beta < 1e-6 {
         return Err(Error::InsufficientExcitation);
     }
     let profile = if noisy {
-        if cost(lo) <= sse+delta || cost(hi) <= sse+delta {
+        if cost(lo) <= sse + delta || cost(hi) <= sse + delta {
             return Err(Error::NonUnique);
         }
         let edge = |mut outside: f64, mut inside: f64| {
             for _ in 0..56 {
-                let mid = (outside+inside)/2.0;
-                if cost(mid) > sse+delta { outside=mid; } else { inside=mid; }
+                let mid = (outside + inside) / 2.0;
+                if cost(mid) > sse + delta {
+                    outside = mid;
+                } else {
+                    inside = mid;
+                }
             }
-            (outside+inside)/2.0
+            (outside + inside) / 2.0
         };
-        let interval = [edge(lo,beta), edge(hi,beta)];
-        if interval[1]-interval[0] > beta*0.02 {
+        let interval = [edge(lo, beta), edge(hi, beta)];
+        if interval[1] - interval[0] > beta * 0.02 {
             return Err(Error::NonUnique);
         }
         Some(interval)
-    } else { None };
-    Ok(Estimate { beta, normalized_sse: sse, whitened_sensitivity: sensitivity, profile_95: profile })
+    } else {
+        None
+    };
+    Ok(Estimate {
+        beta,
+        normalized_sse: sse,
+        whitened_sensitivity: sensitivity,
+        profile_95: profile,
+    })
 }

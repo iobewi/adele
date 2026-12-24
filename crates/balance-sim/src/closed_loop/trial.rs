@@ -607,12 +607,17 @@ pub fn run_synthetic_beta(
     let l = p.com_height_m.value;
     let a = p.com_forward_m.value;
     p.body_inertia_com_kg_m2 = crate::mechanics::Quantity::synthetic(
-        m * p.gravity_m_s2.value * l / beta - m * (l*l + a*a),
+        m * p.gravity_m_s2.value * l / beta - m * (l * l + a * a),
     );
     setup.model = Mechanics::new(p)?;
     run_with_setup(
-        fixture, robustness::frozen_gains(fixture), angle_mdeg, horizon_ns,
-        Case::Nominal, setup, seed,
+        fixture,
+        robustness::frozen_gains(fixture),
+        angle_mdeg,
+        horizon_ns,
+        Case::Nominal,
+        setup,
+        seed,
     )
 }
 
