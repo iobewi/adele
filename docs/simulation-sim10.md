@@ -21,7 +21,7 @@ No retuning, physical tests, STEP import, neural supervisor or merge is authoriz
   must account for every mandated non-equivalent mutant (D1); a score alone
   does not satisfy D1. No blanket equivalence exemption.
 - Automatic CI runs only the ordinary Rust/Python regression tests, formatting,
-  strict lint/documentation checks and host/embedded builds. All 219 mutation
+  strict lint/documentation checks and host/embedded builds. All 235 mutation
   probes and full gain-search, physical-model validation, identification and
   reproducibility campaigns are reserved for the independent qualifier in the
   maintainer's local environment. This supersedes historical CI descriptions
@@ -87,7 +87,7 @@ physics oracle, does not certify the campaign gates, and does not replace
 recording successful command exit codes or independent reproducibility checks.
 Compare prior qualified results (104 SIM-07 and 353 SIM-08 trajectories);
 SIM-09 relocation of constants and conversion must not alter numerical results.
-Replay all 205 historical repository mutations plus the 14 new ones and
+Replay all 219 SIM-03 through SIM-10 mutations plus the 16 SIM-10-R1 probes and
 independently challenge the D1 categories (sign, reaction, inertia, acceleration,
 time, saturation, torque limit, truth, ambiguity). Include prior surviving
 non-equivalent probes, notably the horizon (full campaign required) and the
@@ -104,3 +104,26 @@ envelope remain unqualified. The identified beta is a ratio, not a unique mass
 or inertia estimate. m-2, m-3, m-4 and m-11 stay open, with no physical transfer
 authorized. The future neural supervisor remains separate and unimplemented.
 Only Claude's independent report followed by Lionel's approval can close SIM-10.
+
+## SIM-10-R1 differential qualification
+
+The independent qualification of `95f476d3584d4ef04da9344d9f964888fb842d43`
+reported M-10 (I3 relative threshold coverage), O-16 (adapter and watchdog
+call-site coverage) and optional O-17 (clocked noise and six integrator guards).
+The I3 gate itself is unchanged. The new tests use the exact 50% boundary and
+the next representable float above it independently on all three channels,
+including the separate zero-reference tolerance. The real adapter is exercised
+at both signs of the tilt limit and at the exact age deadline. A test-only
+fixture in the actual loop places a real dynamic STEP at the watchdog expiry
+and inspects the drive before terminal cleanup. The clocked-noise test checks
+hold, renewal, deterministic replay and the variance of all six channels.
+The six O-17 integrator guards remain open; no equivalence claim is made.
+
+`scripts/sim10-r1-mutations.py` adds 16 local qualification probes (12 I3
+variants, three adapter/loop call-site variants and one sensor-clock variant).
+The 219 earlier probes remain unchanged. No campaign is added to CI.
+The production simulation and campaign algorithms are unchanged; the new
+loop witness is excluded from non-test builds. Reuse earlier full campaign
+proofs only if the independent reviewer verifies the identity of the release
+executables, configurations and campaign algorithms. Otherwise re-run the
+affected campaigns. Q12/Q14 and O-16 require independent differential review.

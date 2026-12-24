@@ -689,3 +689,48 @@ fn r1_m16_clocked_brownian_sqrt_and_upper_code_bound() {
     cfg.accel.quantizer.max_code = 0;
     assert_eq!(Sensor::new(cfg, 0, zero), Err(Error::InvalidConfiguration));
 }
+
+
+#[test]
+fn sim10_r1_clocked_sensor_renews_noise_only_on_ticks() {
+    use balance_sim::sensor_clock::ClockedSensor;
+    let mut cfg = Config::nominal(19);
+    cfg.accel.filter_tau_s = None;
+    cfg.gyro.filter_tau_s = None;
+    cfg.accel.noise_sigma_si = [Q(0.05); 3];
+    cfg.gyro.noise_sigma_si = [Q(0.002); 3];
+    let ideal = Ideal::default();
+    let mut clocked = ClockedSensor::new(cfg, 0, 416, ideal).unwrap();
+    let mut coarse = clocked;
+    let mut sums = [0.0; 6];
+    let mut squares = [0.0; 6];
+    let n = 4096;
+    for _ in 0..n {
+        let tick = clocked.next_noise_ns().unwrap();
+        let before = clocked.analog_si();
+        clocked
+            .advance_to(tick - 1, ideal, Interpolation::Hold)
+            .unwrap();
+        assert_eq!(clocked.analog_si(), before);
+        clocked.advance_to(tick, ideal, Interpolation::Hold).unwrap();
+        coarse.advance_to(tick, ideal, Interpolation::Hold).unwrap();
+        let value = clocked.analog_si();
+        assert_eq!(value, coarse.analog_si());
+        for (i, x) in value
+            .accel_m_s2
+            .into_iter()
+            .chain(value.gyro_rad_s)
+            .enumerate()
+        {
+            sums[i] += x;
+            squares[i] += x * x;
+        }
+    }
+    for i in 0..6 {
+        let sigma = if i < 3 { 0.05 } else { 0.002 };
+        let mean = sums[i] / f64::from(n);
+        let variance = squares[i] / f64::from(n) - mean * mean;
+        assert!(mean.abs() < 5.0 * sigma / f64::from(n).sqrt());
+        assert!((variance / (sigma * sigma) - 1.0).abs() < 0.10);
+    }
+}

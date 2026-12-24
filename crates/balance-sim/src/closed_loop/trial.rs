@@ -726,6 +726,9 @@ fn run_with_setup(
         if next <= at {
             return Err("nonprogressing event calendar".into());
         }
+        #[cfg(test)]
+        let watchdog_witness =
+            tests::inject_watchdog_witness(&mut actuator, &adapter, inputs, state, at, next);
         let demand = adapter.demand().map(common_rate).transpose()?.unwrap_or(0);
         let initial_rate = actuator.rate();
         let segment = match advance_calendar_event(&mut actuator, &adapter, inputs, state, at, next)
@@ -746,6 +749,10 @@ fn run_with_setup(
             }
             Err(error) => return Err(error),
         };
+        #[cfg(test)]
+        if watchdog_witness {
+            tests::check_watchdog_witness(&actuator);
+        }
         let interval_ns = segment.time_ns - at;
         let dt = interval_ns as f64 * 1e-9;
         // The common grid splits both pulse endpoints exactly. Infer the
@@ -919,6 +926,102 @@ fn run_with_setup(
 mod tests {
     use super::*;
     use balance_control::Gain;
+
+    // This fixture is compiled only in unit tests. It arranges an actual
+    // pending STEP on the production calendar's watchdog event, and reads
+    // the drive before the terminal cleanup can hide an incorrectly emitted edge.
+    thread_local! {
+        static WATCHDOG_WITNESS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn inject_watchdog_witness(
+        actuator: &mut Actuator,
+        adapter: &Adapter,
+        inputs: Inputs<'_>,
+        state: State,
+        at: u64,
+        next: u64,
+    ) -> bool {
+        if WATCHDOG_WITNESS.get() != Some(false)
+            || adapter.watchdog_deadline_ns().unwrap() != Some(next)
+        {
+            return false;
+        }
+        // The loop chose the real watchdog deadline; arrange a pulse with
+        // exactly that timestamp without substituting the loop's advance call.
+        let start = next - 1_000_000;
+        assert!(start <= at && at < next);
+        assert!(matches!(actuator, Actuator::Dynamic(_)));
+        let mut drive =
+            Drive::synchronized(inputs.model, inputs.motor, state, start, MAX_STEPS_S).unwrap();
+        drive.authorize(true, 1000).unwrap();
+        let prefix = drive
+            .advance_to(inputs.model, inputs.motor, at, inputs.loads, Limits::default())
+            .unwrap();
+        assert!(prefix.termination.is_none());
+        assert_eq!(prefix.state, state);
+        assert_eq!(drive.count(), 0);
+        assert_eq!(drive.next_boundary_ns().unwrap(), Some(next));
+        *actuator = Actuator::Dynamic(drive);
+        true
+    }
+
+    pub(super) fn check_watchdog_witness(actuator: &Actuator) {
+        let Actuator::Dynamic(drive) = actuator else {
+            panic!("expected dynamic drive");
+        };
+        assert_eq!(drive.count(), 0, "STEP executed at watchdog expiration");
+        assert!(drive.is_inhibited().unwrap());
+        WATCHDOG_WITNESS.set(Some(true));
+    }
+
+    #[test]
+    fn sim10_r1_watchdog_priority_in_actual_loop() {
+        WATCHDOG_WITNESS.set(Some(false));
+        let trial = run_robust(Fixture::DynamicF6, 0, 1, 4_020_000_000, Case::Drop(8)).unwrap();
+        assert_eq!(WATCHDOG_WITNESS.replace(None), Some(true));
+        assert_eq!(trial.stop, Stop::Control(Fault::Watchdog));
+        assert!(trial.dropped_samples > 0);
+        let last = trial.trace.last().unwrap();
+        assert!(last.events.contains(&Event::Inhibited(Fault::Watchdog)));
+        assert_eq!(last.applied_steps_s, None);
+        assert_eq!(last.executed_steps_s, 0.0);
+    }
+
+    #[test]
+    fn sim10_r1_adapter_applies_angle_and_age_limits() {
+        let model = mechanics().unwrap();
+        for fixture in [Fixture::IdealF1, Fixture::DynamicF6] {
+            let gains = robustness::frozen_gains(fixture);
+            for sign in [-1.0, 1.0] {
+                let state = |angle: f64| State {
+                    pitch_rad: (sign * angle).to_radians(),
+                    ..State::default()
+                };
+                assert!(initialize(&model, state(29.95), gains, 1).is_ok());
+                let error = initialize(&model, state(30.05), gains, 1)
+                    .err()
+                    .expect("over-limit attitude was accepted");
+                assert_eq!(
+                    error.downcast_ref::<Fault>(),
+                    Some(&Fault::Production(balance_control::EstimatedFault::Controller(
+                        balance_control::Fault::ExcessiveTilt
+                    )))
+                );
+            }
+            let (mut adapter, _, _, _) = initialize(&model, State::default(), gains, 1).unwrap();
+            let sample_us = adapter.snapshot().unwrap().sample_time.unwrap().us();
+            let expiry = (sample_us + 7001) * 1000;
+            assert_eq!(adapter.watchdog_deadline_ns().unwrap(), Some(expiry));
+            adapter.advance_to(expiry - 1).unwrap();
+            assert_eq!(adapter.fault(), None);
+            assert_eq!(adapter.demand(), Some(VelocityCommand::ZERO));
+            let events = adapter.advance_to(expiry).unwrap();
+            assert!(events.contains(&Event::Inhibited(Fault::Watchdog)));
+            assert_eq!(adapter.fault(), Some(Fault::Watchdog));
+            assert_eq!(adapter.demand(), None);
+        }
+    }
 
     #[test]
     fn sim10_watchdog_precedes_dynamic_step() {
