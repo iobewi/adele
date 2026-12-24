@@ -1,5 +1,10 @@
 [workspace]
-members = ["crates/attitude-estimator", "crates/balance-control", "crates/pid-core"]
+members = [
+    "crates/attitude-estimator",
+    "crates/balance-control",
+    "crates/balance-sim",
+    "crates/pid-core",
+]
 resolver = "2"
 
 [workspace.package]

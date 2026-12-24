@@ -1,0 +1,12 @@
+[package]
+name = "balance-sim"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Host-side planar wheeled inverted pendulum simulation"
+publish = false
+
+[dependencies]
+attitude-estimator = { path = "../attitude-estimator" }
+balance-control = { path = "../balance-control" }
+pid-core = { path = "../pid-core" }
