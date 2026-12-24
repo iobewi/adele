@@ -681,7 +681,7 @@ fn run_configured(
         let dt = interval_ns as f64 * 1e-9;
         // The common grid splits both pulse endpoints exactly. Infer the
         // actual impulse on the supported prefix, including a terminal knot.
-        if case.matched() && elapsed >= PULSE_START_NS && elapsed < PULSE_END_NS {
+        if case.matched() && (PULSE_START_NS..PULSE_END_NS).contains(&elapsed) {
             let (h0, g0) = pulse_balance(&model, state);
             let (h1, g1) = pulse_balance(&model, segment.state);
             result.impulse_n_s += h1 - h0 - (g0 + g1) * dt * 0.5;
