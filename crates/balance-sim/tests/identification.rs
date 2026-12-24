@@ -366,16 +366,29 @@ fn sim10_identification_admission_boundaries() {
     }
     for (accel_sigma, gyro_sigma) in [(0.0, 0.002), (0.02, 0.0)] {
         assert_eq!(
-            identify::fit(f, &rows, Noise { gyro_sigma, accel_sigma }),
+            identify::fit(
+                f,
+                &rows,
+                Noise {
+                    gyro_sigma,
+                    accel_sigma
+                }
+            ),
             Err(Error::InvalidInput)
         );
     }
     for angle in [-0.3, 0.3] {
-        assert_eq!(identify::fit(fixture(angle), &rows, clean), Err(Error::InvalidInput));
+        assert_eq!(
+            identify::fit(fixture(angle), &rows, clean),
+            Err(Error::InvalidInput)
+        );
     }
     for angle in [-0.0049, 0.0049] {
         let (f, rows) = anchored_rows(4.0 * 9.80665, angle, 0.0);
-        assert_eq!(identify::fit(f, &rows, clean), Err(Error::InsufficientExcitation));
+        assert_eq!(
+            identify::fit(f, &rows, clean),
+            Err(Error::InsufficientExcitation)
+        );
     }
     for angle in [-0.005, 0.005] {
         let (f, rows) = anchored_rows(4.0 * 9.80665, angle, 0.0);

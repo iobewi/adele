@@ -728,7 +728,8 @@ fn run_with_setup(
         }
         let demand = adapter.demand().map(common_rate).transpose()?.unwrap_or(0);
         let initial_rate = actuator.rate();
-        let segment = match advance_calendar_event(&mut actuator, &adapter, inputs, state, at, next) {
+        let segment = match advance_calendar_event(&mut actuator, &adapter, inputs, state, at, next)
+        {
             Ok(segment) => segment,
             Err(error)
                 if error
@@ -925,7 +926,8 @@ mod tests {
         let state = State::default();
         let fixture = Fixture::DynamicF6;
         let motor = motor(fixture).unwrap();
-        let (adapter, _, _, _) = initialize(&model, state, robustness::frozen_gains(fixture), 1).unwrap();
+        let (adapter, _, _, _) =
+            initialize(&model, state, robustness::frozen_gains(fixture), 1).unwrap();
         let deadline = adapter.watchdog_deadline_ns().unwrap().unwrap();
         let start = deadline - 1_000_000;
         let inputs = Inputs {
@@ -939,17 +941,25 @@ mod tests {
         drive.authorize(true, 1000).unwrap();
         assert_eq!(drive.next_boundary_ns().unwrap(), Some(deadline));
         let mut actuator = Actuator::Dynamic(drive);
-        let segment = advance_calendar_event(&mut actuator, &adapter, inputs, state, start, deadline).unwrap();
+        let segment =
+            advance_calendar_event(&mut actuator, &adapter, inputs, state, start, deadline)
+                .unwrap();
         assert!(segment.stop.is_none());
-        let Actuator::Dynamic(drive) = actuator else { unreachable!() };
+        let Actuator::Dynamic(drive) = actuator else {
+            unreachable!()
+        };
         assert_eq!(drive.count(), 0);
         assert!(drive.is_inhibited().unwrap());
         // Negative witness: without an inhibit the coincident STEP executes.
         let mut drive = Drive::synchronized(&model, &motor, state, start, MAX_STEPS_S).unwrap();
         drive.authorize(true, 1000).unwrap();
         let mut actuator = Actuator::Dynamic(drive);
-        actuator.advance(inputs, state, start, deadline, false).unwrap();
-        let Actuator::Dynamic(drive) = actuator else { unreachable!() };
+        actuator
+            .advance(inputs, state, start, deadline, false)
+            .unwrap();
+        let Actuator::Dynamic(drive) = actuator else {
+            unreachable!()
+        };
         assert_eq!(drive.count(), 1);
     }
 
@@ -962,8 +972,14 @@ mod tests {
         }
         assert!(require_first_zero(VelocityCommand::ZERO).is_ok());
         for command in [
-            VelocityCommand { left_steps_s: 1, right_steps_s: 0 },
-            VelocityCommand { left_steps_s: 0, right_steps_s: -1 },
+            VelocityCommand {
+                left_steps_s: 1,
+                right_steps_s: 0,
+            },
+            VelocityCommand {
+                left_steps_s: 0,
+                right_steps_s: -1,
+            },
         ] {
             assert!(require_first_zero(command).is_err());
         }
