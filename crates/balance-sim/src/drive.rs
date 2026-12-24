@@ -41,6 +41,17 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+// Keep the three terminal predicates independently testable, including
+// inconsistent clock observations. Retain short-circuit evaluation of
+// the fallible clock query when the field or rate already rejects inhibition.
+pub(crate) fn inhibition_complete(
+    enabled: bool,
+    rate: f64,
+    next_boundary: impl FnOnce() -> Result<Option<u64>, clock::Error>,
+) -> Result<bool, clock::Error> {
+    Ok(!enabled && rate == 0.0 && next_boundary()?.is_none())
+}
+
 #[derive(Clone, Copy, Debug)]
 enum DriveClock {
     Constant(PulseClock),
@@ -176,7 +187,9 @@ impl Drive {
     /// True only when the field is disabled and the STEP clock is quiescent.
     /// A synchronism warning deadline is not a pending STEP.
     pub fn is_inhibited(&self) -> Result<bool, Error> {
-        Ok(!self.enabled && self.clock.rate() == 0.0 && self.clock.next_boundary()?.is_none())
+        Ok(inhibition_complete(self.enabled, self.clock.rate(), || {
+            self.clock.next_boundary()
+        })?)
     }
 
     pub const fn count(&self) -> i64 {
@@ -378,5 +391,40 @@ impl Drive {
         }
         *self = next;
         Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sim08_inhibition_predicates_are_independent() {
+        for (enabled, rate, boundary, expected) in [
+            (false, 0.0, None, true),
+            (false, 0.0, Some(1), false),
+            (false, 1.0, None, false),
+            (false, 1.0, Some(1), false),
+            (false, -1.0, None, false),
+            (false, -1.0, Some(1), false),
+            (true, 0.0, None, false),
+            (true, 0.0, Some(1), false),
+            (true, 1.0, None, false),
+            (true, 1.0, Some(1), false),
+            (true, -1.0, None, false),
+            (true, -1.0, Some(1), false),
+        ] {
+            assert_eq!(
+                inhibition_complete(enabled, rate, || Ok(boundary)).unwrap(),
+                expected
+            );
+        }
+        // Preserve the original short-circuit/error semantics.
+        assert!(!inhibition_complete(true, 0.0, || Err(clock::Error::Overflow)).unwrap());
+        assert!(!inhibition_complete(false, 1.0, || Err(clock::Error::Overflow)).unwrap());
+        assert_eq!(
+            inhibition_complete(false, 0.0, || Err(clock::Error::Overflow)),
+            Err(clock::Error::Overflow)
+        );
     }
 }

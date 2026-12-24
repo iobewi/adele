@@ -6,7 +6,7 @@ use super::{mechanics, motor, schedule, SLEW_RAD_S2};
 use super::{Fixture, Gains, FREQUENCY_HZ, MAX_STEPS_S};
 use crate::constraint::{self, Mode, Reaction};
 use crate::control_adapter::{Adapter, Event, Fault};
-use crate::drive::Drive;
+use crate::drive::{inhibition_complete, Drive};
 use crate::integrator::{self, Limits, Plant, Point};
 use crate::mechanics::{Mechanics, State};
 use crate::motor::{ExternalLoads, Motor};
@@ -359,7 +359,7 @@ impl Actuator {
     fn is_inhibited(&self) -> Result<bool> {
         Ok(match self {
             Self::Ideal(clock) => {
-                clock.rate_steps_s() == 0.0 && clock.next_boundary_ns()?.is_none()
+                inhibition_complete(false, clock.rate_steps_s(), || clock.next_boundary_ns())?
             }
             Self::Dynamic(drive) => drive.is_inhibited()?,
         })
@@ -887,6 +887,61 @@ mod tests {
             assert!(!actuator.is_inhibited().unwrap());
             actuator.inhibit().unwrap();
             assert!(actuator.is_inhibited().unwrap());
+        }
+    }
+
+    #[test]
+    fn sim08_terminal_verification_checks_actuator_and_demand() {
+        let model = mechanics().unwrap();
+        let state = State::default();
+        for fixture in [Fixture::IdealF1, Fixture::DynamicF6] {
+            let gains = Gains {
+                kp: Gain::new(1_000_000, 1_000_000),
+                ki: Gain::new(8_000_000, 1_000_000),
+                kd: Gain::new(10_000, 1_000_000),
+            };
+            let (mut adapter, _, _, release) = initialize(&model, state, gains, 1).unwrap();
+            let motor = motor(fixture).unwrap();
+            let mut actuator = Actuator::new(
+                fixture,
+                Inputs {
+                    model: &model,
+                    motor: &motor,
+                    slew: SLEW_RAD_S2,
+                    loads: ExternalLoads::default(),
+                    right_loads: ExternalLoads::default(),
+                },
+                state,
+                release,
+            )
+            .unwrap();
+
+            // A published zero command is still a demand, not inhibition.
+            actuator.inhibit().unwrap();
+            assert!(actuator.is_inhibited().unwrap());
+            assert_eq!(adapter.demand(), Some(VelocityCommand::ZERO));
+            assert!(verify_inhibited(&actuator, &adapter).is_err());
+
+            let _ = adapter.inhibit();
+            assert_eq!(adapter.demand(), None);
+            assert!(verify_inhibited(&actuator, &adapter).is_ok());
+
+            if fixture == Fixture::DynamicF6 {
+                // A field enabled at zero rate with no pending STEP.
+                actuator.authorize(0).unwrap();
+                assert_eq!(actuator.rate(), 0.0);
+                assert!(!actuator.is_inhibited().unwrap());
+                assert!(verify_inhibited(&actuator, &adapter).is_err());
+            }
+
+            // In both fixtures a pending ramp must be rejected even
+            // before the causal rate becomes nonzero.
+            actuator.authorize(1000).unwrap();
+            assert_eq!(actuator.rate(), 0.0);
+            assert!(!actuator.is_inhibited().unwrap());
+            assert!(verify_inhibited(&actuator, &adapter).is_err());
+            actuator.inhibit().unwrap();
+            assert!(verify_inhibited(&actuator, &adapter).is_ok());
         }
     }
 

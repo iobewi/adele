@@ -76,3 +76,44 @@ O-11 uses the F6 PD negative-control contact fixture at +2 degrees and
 requires a real Contact stop, separately from the frozen PID matrix.
 The independent qualification must repeat the eight detent stress cases,
 all mandatory pulse pairs and the physical force suppression challenge.
+
+## SIM-08-R2 — observation consolidation
+
+The independent SIM-08-R1 qualification of
+`4ec9527135e9220d56dba7e7ec9a2100fd1e6723` reported PASS for all
+mandatory R1/R2 gates (48/48 and 16/16 trajectories, 12/12 modal
+criteria). No controller or mechanical parameter is changed here.
+
+O-12 records the qualified F6 stress result at the contractual passive
+loss amplitudes. The four reserved initial angles use the frozen F6 gains:
+
+| Passive case (per wheel) | 60 s successes | First stop |
+| --- | ---: | --- |
+| Detent 0.03 Nm alone | 0/4 | GyroOnlyNotAllowed at 0.123 s (±1.5°), 0.190 s (±2.5°) |
+| Detent 0.03 Nm + friction 0.005 Nm | 0/4 | GyroOnlyNotAllowed at 0.260 s (±1.5°), 0.192 s (±2.5°) |
+| Friction 0.005 Nm alone | 4/4 | Horizon |
+
+The independent mechanical replay confirmed these stops. Additional
+independent exploratory trials at two angles held at 0.015 Nm detent
+but did not reliably hold from 0.02 Nm. This is not a qualified
+detent tolerance bound or a measured property of Adele. These are
+characterization stresses, not failures of obligatory R1/R2. Preserve
+this limitation for SIM-09: bound passive effects before any
+identification on real data; do not retune the frozen gains.
+
+O-9 factors the unchanged inhibition predicate into a shared check with
+independent field, causal rate and pending STEP/ramp inputs. The fallible
+boundary query retains its original short-circuit semantics. A truth
+table exercises even inconsistent observations (nonzero rate without
+a pending boundary), not claimed to be reachable in the normal clock.
+Separate real F1/F6 adapter/actuator fixtures reject a published
+zero demand, an enabled field at zero rate (F6), and a pending ramp
+at zero rate. They verify the terminal guard rejects each incomplete
+inhibition and accepts the fully inhibited state. Eight new short
+mutation probes exercise the three predicates, both terminal checks,
+guard bypass and both fixture dispatches, in the existing mutation
+job. No full validation campaign is added to CI.
+
+M-5/M-6/m-23/O-10/O-11 are covered by the independent R1 PASS.
+O-9/O-12 await differential qualification of this candidate; historical
+m-2/m-3/m-4/m-11 remain explicitly open. SIM-09 is not started.
