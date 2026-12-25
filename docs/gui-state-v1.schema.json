@@ -8,8 +8,11 @@
     "version",
     "stream_id",
     "sequence",
+    "source_kind",
     "time_us",
     "run_state",
+    "end_reason",
+    "operation",
     "attitude",
     "acquisition",
     "wheels"
@@ -25,20 +28,105 @@
       "pattern": "^[A-Za-z0-9_-]+$"
     },
     "sequence": {
-      "type": "integer",
-      "minimum": 0,
-      "maximum": 9007199254740991
+      "$ref": "#/$defs/uint53"
+    },
+    "source_kind": {
+      "enum": [
+        "real",
+        "simulated",
+        "replay"
+      ]
     },
     "time_us": {
-      "type": "integer",
-      "minimum": 0,
-      "maximum": 9007199254740991
+      "$ref": "#/$defs/uint53"
     },
     "run_state": {
       "enum": [
         "running",
         "paused",
         "ended"
+      ]
+    },
+    "end_reason": {
+      "anyOf": [
+        {
+          "enum": [
+            "completed",
+            "operator_stop",
+            "protection",
+            "source_error",
+            "recording_end",
+            "unknown"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "stop_reason"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "unknown",
+            "disarmed",
+            "armed",
+            "inhibited"
+          ]
+        },
+        "stop_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/stop_reason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown",
+                  "armed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "stop_reason": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "inhibited"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "stop_reason": {
+                "$ref": "#/$defs/stop_reason"
+              }
+            }
+          }
+        }
       ]
     },
     "attitude": {
@@ -91,9 +179,7 @@
         "sample_time_us": {
           "anyOf": [
             {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
+              "$ref": "#/$defs/uint53"
             },
             {
               "type": "null"
@@ -103,14 +189,7 @@
         "up_q30": {
           "anyOf": [
             {
-              "type": "array",
-              "minItems": 3,
-              "maxItems": 3,
-              "items": {
-                "type": "integer",
-                "minimum": -1073741824,
-                "maximum": 1073741824
-              }
+              "$ref": "#/$defs/q30_vector"
             },
             {
               "type": "null"
@@ -142,9 +221,7 @@
         "pitch_rate_mdeg_s": {
           "anyOf": [
             {
-              "type": "integer",
-              "minimum": -2147483648,
-              "maximum": 2147483647
+              "$ref": "#/$defs/pitch_rate"
             },
             {
               "type": "null"
@@ -154,14 +231,7 @@
         "corrected_gyro_mdeg_s": {
           "anyOf": [
             {
-              "type": "array",
-              "minItems": 3,
-              "maxItems": 3,
-              "items": {
-                "type": "integer",
-                "minimum": -2000000,
-                "maximum": 2000000
-              }
+              "$ref": "#/$defs/gyro_vector"
             },
             {
               "type": "null"
@@ -169,14 +239,10 @@
           ]
         },
         "raw_score_q16": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 65536
+          "$ref": "#/$defs/q16_score"
         },
         "effective_score_q16": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 65536
+          "$ref": "#/$defs/q16_score"
         },
         "reference_ready": {
           "type": "boolean"
@@ -228,27 +294,13 @@
           "else": {
             "properties": {
               "up_q30": {
-                "type": "array",
-                "minItems": 3,
-                "maxItems": 3,
-                "items": {
-                  "type": "integer",
-                  "minimum": -1073741824,
-                  "maximum": 1073741824
-                }
+                "$ref": "#/$defs/q30_vector"
               },
               "upright_hemisphere": {
                 "type": "boolean"
               },
               "corrected_gyro_mdeg_s": {
-                "type": "array",
-                "minItems": 3,
-                "maxItems": 3,
-                "items": {
-                  "type": "integer",
-                  "minimum": -2000000,
-                  "maximum": 2000000
-                }
+                "$ref": "#/$defs/gyro_vector"
               }
             }
           }
@@ -267,9 +319,7 @@
           "then": {
             "properties": {
               "sample_time_us": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
+                "$ref": "#/$defs/uint53"
               },
               "fault": {
                 "type": "null"
@@ -314,9 +364,7 @@
           "else": {
             "properties": {
               "pitch_rate_mdeg_s": {
-                "type": "integer",
-                "minimum": -2147483648,
-                "maximum": 2147483647
+                "$ref": "#/$defs/pitch_rate"
               }
             }
           }
@@ -394,9 +442,7 @@
           ],
           "properties": {
             "sample_time_us": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
+              "$ref": "#/$defs/uint53"
             },
             "specific_force_ug": {
               "oneOf": [
@@ -459,14 +505,7 @@
                       "const": "available"
                     },
                     "value": {
-                      "type": "array",
-                      "minItems": 3,
-                      "maxItems": 3,
-                      "items": {
-                        "type": "integer",
-                        "minimum": -2000000,
-                        "maximum": 2000000
-                      }
+                      "$ref": "#/$defs/gyro_vector"
                     }
                   }
                 },
@@ -512,9 +551,7 @@
           ],
           "properties": {
             "sample_time_us": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
+              "$ref": "#/$defs/uint53"
             },
             "left": {
               "type": "object",
@@ -526,19 +563,13 @@
               ],
               "properties": {
                 "emitted_steps": {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
+                  "$ref": "#/$defs/int53"
                 },
                 "radius_um": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 9007199254740991
+                  "$ref": "#/$defs/positive53"
                 },
                 "steps_per_revolution": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 9007199254740991
+                  "$ref": "#/$defs/positive53"
                 }
               }
             },
@@ -552,32 +583,168 @@
               ],
               "properties": {
                 "emitted_steps": {
-                  "type": "integer",
-                  "minimum": -9007199254740991,
-                  "maximum": 9007199254740991
+                  "$ref": "#/$defs/int53"
                 },
                 "radius_um": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 9007199254740991
+                  "$ref": "#/$defs/positive53"
                 },
                 "steps_per_revolution": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 9007199254740991
+                  "$ref": "#/$defs/positive53"
                 }
               }
             },
             "track_width_um": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 9007199254740991
+              "$ref": "#/$defs/positive53"
             }
           }
         },
         {
           "type": "null"
         }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "run_state": {
+            "const": "ended"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "end_reason": {
+            "type": "string"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "end_reason": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "source_kind": {
+            "const": "real"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "run_state": {
+            "enum": [
+              "running",
+              "ended"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "end_reason": {
+            "const": "recording_end"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "source_kind": {
+            "const": "replay"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "end_reason": {
+            "const": "protection"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "operation": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "unknown",
+                  "disarmed",
+                  "inhibited"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "uint53": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "positive53": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "int53": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "q16_score": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65536
+    },
+    "pitch_rate": {
+      "type": "integer",
+      "minimum": -2147483648,
+      "maximum": 2147483647
+    },
+    "q30_vector": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "integer",
+        "minimum": -1073741824,
+        "maximum": 1073741824
+      }
+    },
+    "gyro_vector": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "integer",
+        "minimum": -2000000,
+        "maximum": 2000000
+      }
+    },
+    "stop_reason": {
+      "enum": [
+        "watchdog",
+        "external_inhibit",
+        "estimator_deadline",
+        "control_deadline",
+        "estimator_fault",
+        "control_fault",
+        "adapter_fault",
+        "operator_stop",
+        "unknown"
       ]
     }
   }
