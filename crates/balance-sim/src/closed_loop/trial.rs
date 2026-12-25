@@ -5,7 +5,7 @@ use super::robustness::{self, Case, MATCH_NS, PULSE_END_NS, PULSE_START_NS};
 use super::{mechanics, motor, schedule, SLEW_RAD_S2};
 use super::{Fixture, Gains, FREQUENCY_HZ, MAX_STEPS_S};
 use crate::constraint::{self, Mode, Reaction};
-use crate::control_adapter::{Adapter, Event, Fault};
+use crate::control_adapter::{Adapter, Event, Fault, Observer};
 use crate::drive::{inhibition_complete, Drive};
 use crate::integrator::{self, Limits, Plant, Point};
 use crate::mechanics::{Mechanics, State};
@@ -162,10 +162,14 @@ fn initialize_configured(
     gains: Gains,
     calendar: crate::acquisition::Schedule,
     config: sensor::Config,
+    observer: Option<Observer>,
 ) -> Result<(Adapter, Pipeline, u64, u64)> {
     let fixed = held(model, state)?;
     let mut sensor = ClockedSensor::new(config, 0, FREQUENCY_HZ, fixed)?;
     let mut adapter = gains.adapter()?;
+    if let Some(observer) = observer {
+        adapter.observe(observer)?;
+    }
     if !adapter
         .begin_initialization(ImmobilizationAssertion::caller_asserts_physical_immobilization())?
     {
@@ -250,6 +254,7 @@ fn initialize(
         gains,
         schedule(seed),
         sensor::Config::nominal(seed),
+        None,
     )
 }
 
@@ -578,6 +583,28 @@ pub fn run_robust(
     run_configured(fixture, gains, angle_mdeg, seed, horizon_ns, case)
 }
 
+/// Run the same qualified nominal scenario with an opt-in passive observer.
+pub fn run_observed(
+    fixture: Fixture,
+    angle_mdeg: i32,
+    seed: u64,
+    horizon_ns: u64,
+    observer: Observer,
+) -> Result<()> {
+    let setup = robustness::setup(fixture, seed, Case::Nominal)?;
+    run_with_setup(
+        fixture,
+        robustness::frozen_gains(fixture),
+        angle_mdeg,
+        horizon_ns,
+        Case::Nominal,
+        setup,
+        seed,
+        Some(observer),
+    )
+    .map(|_| ())
+}
+
 fn run_configured(
     fixture: Fixture,
     gains: Gains,
@@ -590,7 +617,9 @@ fn run_configured(
         return Err("invalid nominal trial".into());
     }
     let setup = robustness::setup(fixture, seed, case)?;
-    run_with_setup(fixture, gains, angle_mdeg, horizon_ns, case, setup, seed)
+    run_with_setup(
+        fixture, gains, angle_mdeg, horizon_ns, case, setup, seed, None,
+    )
 }
 
 /// Exploratory comparison only: hold synthetic m, l and all other known
@@ -616,6 +645,7 @@ pub fn run_synthetic_beta(
         Case::Nominal,
         setup,
         seed,
+        None,
     )
 }
 
@@ -644,6 +674,7 @@ fn advance_calendar_event(
     actuator.advance(inputs, state, start, end, watchdog)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_with_setup(
     fixture: Fixture,
     gains: Gains,
@@ -652,6 +683,7 @@ fn run_with_setup(
     case: Case,
     setup: robustness::Setup,
     seed: u64,
+    observer: Option<Observer>,
 ) -> Result<Trial> {
     if horizon_ns == 0 || horizon_ns > super::HORIZON_NS || angle_mdeg.unsigned_abs() > 30_000 {
         return Err("invalid nominal trial".into());
@@ -670,7 +702,7 @@ fn run_with_setup(
         ..State::default()
     };
     let (mut adapter, mut pipeline, arm_ns, release_ns) =
-        initialize_configured(&model, state, gains, setup.schedule, setup.sensor)?;
+        initialize_configured(&model, state, gains, setup.schedule, setup.sensor, observer)?;
     let mut actuator = Actuator::new(fixture, inputs, state, release_ns)?;
     let mut point = actuator.point(inputs, state, release_ns)?;
     pipeline.replace_truth(truth(&model, state, point)?)?;
@@ -926,12 +958,34 @@ fn run_with_setup(
     if rms_duration > 0.0 {
         result.rms_after_two_s_deg = Some((rms_integral / rms_duration).sqrt());
     }
+    adapter.publish_observation(true);
     Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gui02_passive_observer_keeps_headless_trial_identical() {
+        for fixture in [Fixture::IdealF1, Fixture::DynamicF6] {
+            let gains = robustness::frozen_gains(fixture);
+            let plain = run(fixture, gains, 1500, 1, 20_000_000).unwrap();
+            let observed = run_with_setup(
+                fixture,
+                gains,
+                1500,
+                20_000_000,
+                Case::Nominal,
+                robustness::setup(fixture, 1, Case::Nominal).unwrap(),
+                1,
+                Some(Box::new(|_| {})),
+            )
+            .unwrap();
+            assert_eq!(plain, observed);
+        }
+    }
+
     use balance_control::Gain;
 
     // This fixture is compiled only in unit tests. It arranges an actual
