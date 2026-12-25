@@ -81,7 +81,7 @@ fn ordered_distribution_and_slow_receiver() {
         }
         hub.publish(frame.clone()).unwrap();
         let got = receiver.try_recv().unwrap();
-        assert_eq!(got, frame);
+        assert_eq!(got.frame, frame);
     }
     assert!(matches!(
         slow.try_recv(),

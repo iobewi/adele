@@ -353,3 +353,129 @@ async fn stdin_terminal_with_open_pipe_is_kept_alive() {
     assert_eq!(current["time_us"], first["time_us"]);
     assert_eq!(current["sequence"], 0);
 }
+
+async fn get_local(port: u16, path: &str, host: &str) -> String {
+    let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    socket
+        .write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut result = String::new();
+    tokio::time::timeout(Duration::from_secs(2), socket.read_to_string(&mut result))
+        .await
+        .unwrap()
+        .unwrap();
+    result
+}
+
+#[tokio::test]
+async fn timed_transport_keeps_original_publication_stamp_and_legacy_state() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hub = Hub::default();
+    let server = hub.clone();
+    tokio::spawn(async move {
+        adele_web::transport::serve(listener, server, port)
+            .await
+            .unwrap()
+    });
+
+    let mut subscriber = hub.subscribe();
+    let mut frame = example();
+    hub.publish(frame.clone()).unwrap();
+    let committed = subscriber.recv().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    let mut request = format!("ws://127.0.0.1:{port}/api/v1/state")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "origin",
+        format!("http://127.0.0.1:{port}").parse().unwrap(),
+    );
+    request
+        .headers_mut()
+        .insert("sec-websocket-protocol", "adele-timed-v1".parse().unwrap());
+    let (mut client, response) = tokio_tungstenite::connect_async(request).await.unwrap();
+    assert_eq!(
+        response.headers()["sec-websocket-protocol"],
+        "adele-timed-v1"
+    );
+    let timed = next_state(&mut client).await;
+    assert_eq!(timed["transport_version"], 1);
+    assert_eq!(timed["published_us"], committed.published_us);
+    assert_eq!(timed["state"]["sequence"], 0);
+    assert_eq!(timed["state"]["time_us"], frame["time_us"]);
+    let mut expected = frame.clone();
+    expected["stream_id"] = timed["state"]["stream_id"].clone();
+    assert_eq!(timed["state"], expected);
+
+    let host = format!("127.0.0.1:{port}");
+    let response = get_local(port, "/api/v1/clock", &host).await;
+    assert!(response.starts_with("HTTP/1.1 200"));
+    assert!(response
+        .to_ascii_lowercase()
+        .contains("cache-control: no-store"));
+    let clock: Value = serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(clock["clock_id"], timed["clock_id"]);
+    assert!(clock["host_time_us"].as_u64().unwrap() >= committed.published_us + 60_000);
+
+    frame["sequence"] = json!(1);
+    frame["time_us"] = json!(1_000_100);
+    hub.publish(frame).unwrap();
+    let next = next_state(&mut client).await;
+    assert_eq!(next["state"]["sequence"], 1);
+    assert!(next["published_us"].as_u64() > timed["published_us"].as_u64());
+    assert_eq!(next["clock_id"], timed["clock_id"]);
+    assert!(get_local(port, "/api/v1/clock", "localhost")
+        .await
+        .starts_with("HTTP/1.1 403"));
+    let index = get_local(port, "/", &host).await;
+    assert!(index.contains("State observer"));
+    assert!(index
+        .to_ascii_lowercase()
+        .contains("content-security-policy"));
+    assert!(get_local(port, "/assets/app.js", "localhost")
+        .await
+        .starts_with("HTTP/1.1 403"));
+}
+
+#[tokio::test]
+async fn timed_terminal_heartbeat_advances_host_stamp_only() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hub = Hub::default();
+    let server = hub.clone();
+    tokio::spawn(async move {
+        adele_web::transport::serve(listener, server, port)
+            .await
+            .unwrap()
+    });
+
+    let mut request = format!("ws://127.0.0.1:{port}/api/v1/state")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "origin",
+        format!("http://127.0.0.1:{port}").parse().unwrap(),
+    );
+    request
+        .headers_mut()
+        .insert("sec-websocket-protocol", "adele-timed-v1".parse().unwrap());
+    let (mut client, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let mut f = example();
+    f["run_state"] = json!("ended");
+    f["end_reason"] = json!("protection");
+    f["operation"] = json!({"state":"inhibited","stop_reason":"watchdog"});
+    hub.publish(f).unwrap();
+
+    let first = next_state(&mut client).await;
+    let next = next_state(&mut client).await;
+    let mut expected = first["state"].clone();
+    expected["sequence"] = json!(1);
+    assert_eq!(next["state"], expected);
+    assert!(next["published_us"].as_u64() > first["published_us"].as_u64());
+    assert_eq!(next["clock_id"], first["clock_id"]);
+}

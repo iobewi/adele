@@ -5,6 +5,7 @@ use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::serve::ListenerExt;
+use axum::Json;
 use axum::{routing::get, Router};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,13 +19,53 @@ const MAX_SEND: Duration = Duration::from_millis(50);
 const PING_PERIOD: Duration = Duration::from_millis(200);
 const PONG_LIMIT: Duration = Duration::from_millis(500);
 const HEARTBEAT_PERIOD: Duration = Duration::from_millis(200);
+const TIMED_PROTOCOL: &str = "adele-timed-v1";
+const TIMED_MAX: usize = MAX_MESSAGE + 512;
+
+struct HostClock {
+    origin: std::time::Instant,
+    id: String,
+}
+
+impl HostClock {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let start = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        Self {
+            origin: std::time::Instant::now(),
+            id: format!("h_{}_{start}_{serial}", std::process::id()),
+        }
+    }
+
+    fn now_us(&self) -> u64 {
+        self.origin.elapsed().as_micros().min(9_007_199_254_740_991) as u64
+    }
+}
+
+/// A committed state and its original host publication timestamp.
+#[derive(Clone, Debug)]
+pub struct Published {
+    pub frame: Value,
+    pub published_us: u64,
+}
+
+#[derive(Default)]
+struct Publication {
+    ingress: Ingress,
+    published_us: u64,
+}
 
 /// Ordered bounded distribution: no separate transition queue to overtake
 /// newer data. Lagging clients are disconnected, not allowed to delay physics.
 #[derive(Clone)]
 pub struct Hub {
-    tx: broadcast::Sender<Value>,
-    ingress: Arc<Mutex<Ingress>>,
+    tx: broadcast::Sender<Published>,
+    publication: Arc<Mutex<Publication>>,
+    clock: Arc<HostClock>,
 }
 
 impl Default for Hub {
@@ -33,7 +74,8 @@ impl Default for Hub {
         let (tx, _) = broadcast::channel(CAPACITY);
         Self {
             tx,
-            ingress: Arc::new(Mutex::new(Ingress::default())),
+            publication: Arc::new(Mutex::new(Publication::default())),
+            clock: Arc::new(HostClock::new()),
         }
     }
 }
@@ -42,9 +84,14 @@ impl Hub {
     /// Exactly one selected producer. Validation and enqueue happen in the
     /// same order. No socket operation occurs here.
     pub fn publish(&self, frame: Value) -> Result<(), &'static str> {
-        let mut ingress = self.ingress.lock().map_err(|_| "ingress poisoned")?;
-        ingress.accept(&frame)?;
-        let _ = self.tx.send(frame);
+        let mut publication = self.publication.lock().map_err(|_| "ingress poisoned")?;
+        let published_us = self.clock.now_us();
+        publication.ingress.accept(&frame)?;
+        publication.published_us = published_us;
+        let _ = self.tx.send(Published {
+            frame,
+            published_us,
+        });
         Ok(())
     }
 
@@ -56,23 +103,37 @@ impl Hub {
     // connected client observes the current state before any later transition.
     fn subscribe_current(
         &self,
-    ) -> Result<(Option<Value>, broadcast::Receiver<Value>), &'static str> {
-        let ingress = self.ingress.lock().map_err(|_| "ingress poisoned")?;
-        Ok((ingress.current().cloned(), self.tx.subscribe()))
+    ) -> Result<(Option<Published>, broadcast::Receiver<Published>), &'static str> {
+        let publication = self.publication.lock().map_err(|_| "ingress poisoned")?;
+        let current = publication.ingress.current().map(|frame| Published {
+            frame: frame.clone(),
+            published_us: publication.published_us,
+        });
+        Ok((current, self.tx.subscribe()))
     }
 
     // Repeat only a validated terminal snapshot. Source sequence is not
     // advanced: it belongs to the producer, while stream() assigns wire
     // sequences. Holding ingress prevents an old end overtaking a new epoch.
     fn repeat_terminal(&self) {
-        if let Ok(ingress) = self.ingress.lock() {
-            if let Some(frame) = ingress.current().filter(|v| v["run_state"] == "ended") {
-                let _ = self.tx.send(frame.clone());
+        if let Ok(mut publication) = self.publication.lock() {
+            if let Some(frame) = publication
+                .ingress
+                .current()
+                .filter(|v| v["run_state"] == "ended")
+            {
+                let frame = frame.clone();
+                let published_us = self.clock.now_us();
+                publication.published_us = published_us;
+                let _ = self.tx.send(Published {
+                    frame,
+                    published_us,
+                });
             }
         }
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<Value> {
+    pub fn subscribe(&self) -> broadcast::Receiver<Published> {
         self.tx.subscribe()
     }
 }
@@ -93,8 +154,7 @@ fn exactly(headers: &HeaderMap, name: header::HeaderName, expected: &str) -> boo
         && iter.next().is_none()
 }
 
-/// HTTP and WS share the same explicit loopback authority. GUI-03 will
-/// replace the small status response with the bundled application.
+/// HTTP and WS share the same explicit loopback authority.
 pub fn router(hub: Hub, port: u16) -> Router {
     let host = format!("127.0.0.1:{port}");
     let server = Server {
@@ -105,6 +165,9 @@ pub fn router(hub: Hub, port: u16) -> Router {
     };
     Router::new()
         .route("/", get(index))
+        .route("/assets/app.js", get(script))
+        .route("/assets/style.css", get(style))
+        .route("/api/v1/clock", get(clock))
         .route("/api/v1/state", get(upgrade))
         .with_state(server)
 }
@@ -133,11 +196,64 @@ pub async fn serve(listener: tokio::net::TcpListener, hub: Hub, port: u16) -> st
     }
 }
 
-async fn index(State(s): State<Server>, headers: HeaderMap) -> Response {
-    if !exactly(&headers, header::HOST, &s.host) {
+fn asset(
+    s: &Server,
+    headers: &HeaderMap,
+    content_type: &'static str,
+    body: &'static str,
+) -> Response {
+    if !exactly(headers, header::HOST, &s.host) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    "Adele GUI-02: read-only state WebSocket".into_response()
+    ([
+        (header::CONTENT_TYPE, content_type),
+        (header::CACHE_CONTROL, "no-store"),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ], body).into_response()
+}
+
+async fn index(State(s): State<Server>, headers: HeaderMap) -> Response {
+    asset(
+        &s,
+        &headers,
+        "text/html; charset=utf-8",
+        include_str!("../web/public/index.html"),
+    )
+}
+
+async fn script(State(s): State<Server>, headers: HeaderMap) -> Response {
+    asset(
+        &s,
+        &headers,
+        "text/javascript; charset=utf-8",
+        include_str!("../web/public/app.js"),
+    )
+}
+
+async fn style(State(s): State<Server>, headers: HeaderMap) -> Response {
+    asset(
+        &s,
+        &headers,
+        "text/css; charset=utf-8",
+        include_str!("../web/public/style.css"),
+    )
+}
+
+async fn clock(State(s): State<Server>, headers: HeaderMap) -> Response {
+    if !exactly(&headers, header::HOST, &s.host)
+        || (headers.contains_key(header::ORIGIN) && !exactly(&headers, header::ORIGIN, &s.origin))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "clock_id": s.hub.clock.id,
+            "host_time_us": s.hub.clock.now_us(),
+        })),
+    )
+        .into_response()
 }
 
 async fn upgrade(State(s): State<Server>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
@@ -151,17 +267,23 @@ async fn upgrade(State(s): State<Server>, headers: HeaderMap, ws: WebSocketUpgra
     let Ok((current, rx)) = s.hub.subscribe_current() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    ws.max_message_size(MAX_MESSAGE)
+    let clock = s.hub.clock.clone();
+    ws.protocols([TIMED_PROTOCOL])
+        .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| stream(socket, rx, current, id))
+        .on_upgrade(move |socket| stream(socket, rx, current, id, clock))
 }
 
 async fn stream(
     mut socket: WebSocket,
-    mut rx: broadcast::Receiver<Value>,
-    mut current: Option<Value>,
+    mut rx: broadcast::Receiver<Published>,
+    mut current: Option<Published>,
     id: u64,
+    clock: Arc<HostClock>,
 ) {
+    let timed = socket
+        .protocol()
+        .is_some_and(|p| p.as_bytes() == TIMED_PROTOCOL.as_bytes());
     let mut old_epoch = None;
     let mut epoch = 0_u64;
     let mut sequence = 0_u64;
@@ -211,7 +333,7 @@ async fn stream(
                     None => rx.recv().await,
                 }
             } => {
-                let Ok(mut frame) = next else { break };
+                let Ok(Published { mut frame, published_us }) = next else { break };
                 let source_epoch = frame["stream_id"].as_str().expect("validated epoch");
                 if old_epoch.as_deref() != Some(source_epoch) {
                     old_epoch = Some(source_epoch.to_owned());
@@ -224,10 +346,23 @@ async fn stream(
                     break;
                 }
                 sequence += 1;
-                let Ok(text) = serde_json::to_string(&frame) else { break };
-                if text.len() > MAX_MESSAGE {
+                let Ok(state_text) = serde_json::to_string(&frame) else { break };
+                if state_text.len() > MAX_MESSAGE {
                     break;
                 }
+                let text = if timed {
+                    let envelope = json!({
+                        "transport_version": 1,
+                        "clock_id": clock.id,
+                        "published_us": published_us,
+                        "state": frame,
+                    });
+                    let Ok(text) = serde_json::to_string(&envelope) else { break };
+                    if text.len() > TIMED_MAX { break; }
+                    text
+                } else {
+                    state_text
+                };
                 if !matches!(
                     tokio::time::timeout(MAX_SEND, socket.send(Message::Text(text.into()))).await,
                     Ok(Ok(()))

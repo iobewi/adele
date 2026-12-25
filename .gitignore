@@ -1,3 +1,5 @@
 /target/
 *.swp
 .DS_Store
+/crates/adele-web/web/node_modules/
+/crates/adele-web/web/.build/

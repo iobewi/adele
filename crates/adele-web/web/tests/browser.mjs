@@ -1,0 +1,117 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:net";
+import { readFile } from "node:fs/promises";
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+
+const executable = process.env.ADELE_WEB_BIN ?? "../../../target/debug/adele-web";
+const launchOptions = { headless: true };
+if (process.env.CHROMIUM_PATH) launchOptions.executablePath = process.env.CHROMIUM_PATH;
+const browser = await chromium.launch(launchOptions);
+const example = JSON.parse((await readFile("../../../docs/gui-design.md", "utf8")).split("```json\n")[1].split("```")[0]);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const children = [];
+const errors = [];
+
+async function server(mode) {
+    const reservation = createServer();
+    reservation.listen(0, "127.0.0.1");
+    await once(reservation, "listening");
+    const port = reservation.address().port;
+    await new Promise(resolve => reservation.close(resolve));
+    const child = spawn(executable, [mode, String(port)], { stdio: ["pipe", "pipe", "inherit"] });
+    children.push(child);
+    const ready = new Promise((resolve, reject) => {
+        child.stdout.once("data", resolve);
+        child.once("error", reject);
+        child.once("exit", code => reject(Error("host exited: " + code)));
+    });
+    let timer;
+    try {
+        await Promise.race([ready, new Promise((_, reject) => { timer = setTimeout(() => reject(Error("host startup")), 5000); })]);
+    } finally { clearTimeout(timer); }
+    return { child, url: `http://127.0.0.1:${port}/` };
+}
+
+async function newPage() {
+    const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+    page.on("pageerror", e => errors.push(String(e)));
+    page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+    return page;
+}
+
+async function status(page, expected) {
+    await page.waitForFunction(value => document.getElementById("status")?.textContent === value, expected, { timeout: 5000 });
+}
+
+try {
+    const f6 = await server("f6");
+    const page = await newPage();
+    await page.goto(f6.url);
+    await status(page, "VALID");
+    assert.equal(await page.locator("#source").textContent(), "simulated");
+    assert.equal(await page.locator("#pose-kind").textContent(), "Live tilt");
+    const seq = Number(await page.locator("#sequence").textContent());
+    await page.waitForFunction(n => Number(document.getElementById("sequence")?.textContent) > n + 10, seq);
+    if (process.env.ADELE_SCREENSHOT) await page.screenshot({ path: process.env.ADELE_SCREENSHOT });
+    console.log("Browser F6: live production telemetry, source progress and same-origin assets");
+    await page.close();
+
+    // Delay application delivery while preserving the original host stamp, so
+    // valid envelopes and advancing source do not conceal a backlog.
+    const delayed = await newPage();
+    const timers = new Set();
+    await delayed.routeWebSocket("**/api/v1/state", ws => {
+        const upstream = ws.connectToServer();
+        upstream.onMessage(message => {
+            const timer = setTimeout(() => { timers.delete(timer); ws.send(message); }, 300);
+            timers.add(timer);
+        });
+    });
+    await delayed.goto(f6.url);
+    await status(delayed, "TRANSPORT DELAYED");
+    assert.equal(await delayed.locator("#pose-kind").textContent(), "Historical");
+    console.log("Browser delayed frames: 300 ms application backlog is not live");
+    for (const timer of timers) clearTimeout(timer);
+    await delayed.close();
+
+    const real = await server("stdin");
+    const input = structuredClone(example);
+    input.source_kind = "real";
+    const emit = () => real.child.stdin.write(JSON.stringify(input) + "\n");
+    emit();
+    await sleep(100);
+    const reopened = await newPage();
+    await reopened.goto(real.url);
+    await status(reopened, "AWAITING PROGRESS");
+    await status(reopened, "TRANSPORT STALE");
+    input.sequence++; input.time_us += 100; emit();
+    // Require actual source progress after the cached epoch state.
+    await status(reopened, "VALID");
+    assert.equal(await reopened.locator("#source").textContent(), "real");
+    input.sequence++; input.time_us += 100;
+    input.run_state = "ended"; input.end_reason = "protection";
+    input.operation = { state: "inhibited", stop_reason: "watchdog" };
+    emit();
+    await status(reopened, "INHIBITED");
+    await sleep(700);
+    assert.equal(await reopened.locator("#status").textContent(), "INHIBITED");
+    assert.equal(await reopened.locator("#stop").textContent(), "watchdog");
+    assert.equal(await reopened.locator("#end").textContent(), "protection");
+    await reopened.locator("#reconnect").click();
+    await status(reopened, "INHIBITED");
+    assert.equal(await reopened.locator("#stop").textContent(), "watchdog");
+    console.log("Browser synthetic real ingress: cached frame gated, recovery, terminal heartbeat and reconnect");
+    await reopened.close();
+    assert.deepEqual(errors, []);
+} finally {
+    await browser.close();
+    for (const child of children) {
+        if (child.exitCode === null) {
+            const done = once(child, "exit");
+            child.kill();
+            await done;
+        }
+    }
+}

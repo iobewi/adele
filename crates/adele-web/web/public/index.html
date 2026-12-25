@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Adèle — State observer</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand"><span class="mark" aria-hidden="true">A</span><div><h1>Adèle</h1><p>State observer</p></div></div>
+      <div class="connection"><span id="link" class="pill" data-tone="muted">Disconnected</span><button id="reconnect" type="button">Reconnect</button></div>
+    </header>
+    <section class="summary panel" aria-labelledby="status-heading">
+      <div class="summary-head"><div><h2 id="status-heading">Attitude status</h2><p id="status" class="status" data-tone="muted" role="status" aria-live="polite">DISCONNECTED</p></div><div class="identity"><span class="label">Source</span><strong id="source">—</strong><span id="lifecycle">—</span></div></div>
+      <div class="metrics">
+        <div><span class="label">Source sample age</span><strong id="sample-age">—</strong><span class="limit">Limit 7 ms</span></div>
+        <div><span class="label">Host delay upper bound</span><strong id="delay">—</strong><span class="limit">Limit 100 ms</span></div>
+        <div><span class="label">Last valid arrival</span><strong id="arrival">—</strong><span class="limit">Limit 500 ms</span></div>
+        <div><span class="label">Last source progress</span><strong id="progress">—</strong><span class="limit">Limit 500 ms</span></div>
+      </div>
+      <p class="notice" id="notice">Waiting for the connection.</p>
+    </section>
+    <div class="columns">
+      <section class="panel attitude" aria-labelledby="attitude-heading">
+        <div class="section-head"><h2 id="attitude-heading">Estimator projection</h2><span id="pose-kind" class="pill" data-tone="muted">Unavailable</span></div>
+        <div class="pose">
+          <div><span class="label">Pitch</span><strong id="pitch">—</strong><span class="unit">deg</span></div>
+          <div><span class="label">Pitch rate</span><strong id="rate">—</strong><span class="unit">deg/s</span></div>
+        </div>
+        <dl><div><dt>Estimator lifecycle</dt><dd id="estimator">—</dd></div><div><dt>Estimator fault</dt><dd id="fault">—</dd></div><div><dt>Reference ready</dt><dd id="reference">—</dd></div><div><dt>Gyro-only budget</dt><dd id="budget">—</dd></div><div><dt>Accepted sample</dt><dd id="sample-time">—</dd></div></dl>
+      </section>
+      <section class="panel" aria-labelledby="operation-heading">
+        <div class="section-head"><h2 id="operation-heading">Operation & source</h2><span id="operation" class="pill" data-tone="muted">Unknown</span></div>
+        <p id="operation-provenance" class="notice">No observation</p>
+        <dl><div><dt>Stop reason</dt><dd id="stop">—</dd></div><div><dt>End reason</dt><dd id="end">—</dd></div><div><dt>Source time</dt><dd id="source-time">—</dd></div><div><dt>Stream epoch</dt><dd id="epoch">—</dd></div><div><dt>Sequence</dt><dd id="sequence">—</dd></div></dl>
+        <h3>Optional observations</h3>
+        <dl><div><dt>Raw IMU</dt><dd id="raw">Unavailable</dd></div><div><dt>Wheel counters</dt><dd id="wheels">Unavailable</dd></div></dl>
+        <p id="error" class="error" hidden></p>
+      </section>
+    </div>
+    <footer><span>Read-only · State v1 · Local connection</span><span>No position or heading estimate</span></footer>
+  </main>
+</body>
+</html>

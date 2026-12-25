@@ -1,0 +1,328 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { Receiver, type Status } from "../src/receiver";
+import { HostTime } from "../src/clock";
+import { decodeState, decodeTimed, decodeClock, type Frame } from "../src/state";
+import { parseStrict, MAX_STATE_BYTES, MAX_TIMED_BYTES } from "../src/lexical";
+
+const example = readFileSync("../../../docs/gui-design.md", "utf8").split("```json\n")[1].split("```")[0];
+const frame = (): Frame => JSON.parse(example);
+const wire = (state: Frame, published_us = 0, clock_id = "h1") => JSON.stringify({
+    transport_version: 1, clock_id, published_us, state,
+});
+const advance = (f: Frame, delta = 100) => {
+    f.sequence++;
+    f.time_us += delta;
+};
+function fresh(): Receiver {
+    const r = new Receiver();
+    r.open(0);
+    r.clock.observe({ clock_id: "h1", host_time_us: 0 }, 0, 0);
+    return r;
+}
+function live(r: Receiver, f = frame()) {
+    assert(r.receive(wire(f), 0));
+    advance(f);
+    assert(r.receive(wire(f), 1));
+    return f;
+}
+function raw(t: number) {
+    return { sample_time_us: t, specific_force_ug: { status: "available", value: [0, 0, 1_000_000] },
+        angular_velocity_mdeg_s: { status: "missing", value: null } } as Frame["acquisition"];
+}
+function terminal(f: Frame) {
+    f.run_state = "ended";
+    f.end_reason = "protection";
+    f.operation = { state: "inhibited", stop_reason: "watchdog" };
+}
+
+test("lexical gate rejects duplicates, escaped duplicates, nonintegers and unsafe integers before conversion", () => {
+    assert.equal(decodeState(example).source_kind, "simulated");
+    for (const token of ["1.0", "1e0", "-0", "01", "+1", "9007199254740991.1", "9007199254740992", "-9007199254740992", "NaN", "Infinity"]) {
+        assert.throws(() => decodeState(example.replace('"version": 1', '"version": ' + token)), token);
+    }
+    for (const bad of ['{"a":1,"a":2}', '{"a":1,"\\u0061":2}', '[1,]', '{"x":1,}', '{"x":"\\q"}', "[1 2]", "true false", " ".repeat(MAX_STATE_BYTES + 1)]) {
+        assert.throws(() => parseStrict(bad, MAX_STATE_BYTES), bad.slice(0, 80));
+    }
+    assert.equal(parseStrict("[-9007199254740991,9007199254740991]", MAX_STATE_BYTES).value instanceof Array, true);
+    assert.throws(() => parseStrict("[".repeat(65) + "0" + "]".repeat(65), MAX_STATE_BYTES));
+});
+
+test("timed envelope exact keys and budget, no physical truth or unsupported versions", () => {
+    const f = frame();
+    assert.equal(decodeTimed(wire(f)).state.time_us, f.time_us);
+    for (const bad of [wire(f).replace('"transport_version":1', '"transport_version":2'),
+        wire(f).replace('"published_us":0', '"published_us":-1'),
+        wire(f).replace('"clock_id":"h1"', '"clock_id":"h1\\n"'),
+        wire(f).replace('"state":', '"extra":0,"state":'),
+        wire(f).replace('"state":', '"state":null,"state":'),
+        wire(f).replace('"version":1', '"version":1,"truth":3'),
+        wire(f).replace('"version":1', '"version":2'),
+        " ".repeat(MAX_TIMED_BYTES + 1)]) assert.throws(() => decodeTimed(bad));
+    const padded = JSON.stringify(f).replace("{", "{" + " ".repeat(MAX_STATE_BYTES - JSON.stringify(f).length + 1));
+    assert.throws(() => decodeTimed('{"transport_version":1,"clock_id":"h1","published_us":0,"state":' + padded + "}"));
+    assert.throws(() => decodeClock('{"clock_id":"h1","host_time_us":1e3}'));
+});
+
+test("projection consistency with hemisphere, singularity, scores, pitch and rate", () => {
+    const bad: ((f: Frame) => void)[] = [
+        f => { f.attitude.up_q30 = [0, 0, 0]; },
+        f => { f.attitude.upright_hemisphere = false; },
+        f => { f.attitude.pitch_mdeg = 3; },
+        f => { f.attitude.pitch_rate_mdeg_s = -3; },
+        f => { f.attitude.pitch_mdeg = f.attitude.pitch_rate_mdeg_s = null; },
+        f => { f.attitude.raw_score_q16 = 0; f.attitude.effective_score_q16 = 0; f.attitude.reference_ready = false; },
+        f => { f.attitude.raw_score_q16 = 40000; },
+        f => { f.attitude.sample_time_us = f.time_us + 1; },
+        f => { f.attitude.state = "gyro_only"; f.attitude.reference_ready = false; },
+    ];
+    bad.forEach(change => { const f = frame(); change(f); assert.throws(() => decodeState(JSON.stringify(f))); });
+    const recovery = frame();
+    recovery.attitude.effective_score_q16 = 0;
+    recovery.attitude.reference_ready = false;
+    assert.equal(decodeState(JSON.stringify(recovery)).attitude.state, "valid");
+    for (const sign of [-1, 1]) {
+        const f = frame();
+        f.attitude.up_q30 = [sign * 2 ** 30, 0, 0];
+        f.attitude.pitch_mdeg = f.attitude.pitch_rate_mdeg_s = null;
+        assert.equal(decodeState(JSON.stringify(f)).attitude.pitch_mdeg, null);
+        f.attitude.pitch_mdeg = -sign * 90000;
+        f.attitude.pitch_rate_mdeg_s = 0;
+        assert.throws(() => decodeState(JSON.stringify(f)));
+    }
+});
+
+test("initial observation and reconnect cache cannot become live before actual progress", () => {
+    const r = fresh(), f = frame();
+    assert.equal(r.view(0).status, "unavailable");
+    assert(r.receive(wire(f), 0));
+    assert.equal(r.view(0).status, "awaiting_progress");
+    f.sequence++;
+    assert(r.receive(wire(f), 1));
+    assert.equal(r.view(1).status, "awaiting_progress");
+    advance(f);
+    assert(r.receive(wire(f), 2));
+    assert.equal(r.view(2).status, "valid");
+    r.close();
+    assert.equal(r.view(3).status, "disconnected");
+    r.open(4);
+    assert.equal(r.view(4).frame, null);
+    f.stream_id = "reconnected"; f.sequence = 0;
+    assert(r.receive(wire(f), 4));
+    assert.equal(r.view(4).status, "awaiting_progress");
+    assert(!r.view(4).live);
+});
+
+test("source age 7000/7001 us and timer 500/501 ms boundaries", () => {
+    const r = fresh(), f = frame();
+    f.attitude.sample_time_us = f.time_us - 7000;
+    assert(r.receive(wire(f), 0));
+    advance(f, 1);
+    f.attitude.sample_time_us!++;
+    assert(r.receive(wire(f, 1000), 1));
+    assert.equal(r.view(1).status, "valid");
+    advance(f, 1);
+    assert(r.receive(wire(f, 2000), 2));
+    assert.equal(r.view(2).status, "stale");
+    const frozen = fresh(), g = live(frozen);
+    g.sequence++;
+    assert(frozen.receive(wire(g, 500000), 501));
+    assert.notEqual(frozen.view(501).status, "source_frozen");
+    assert.equal(frozen.view(502).status, "source_frozen");
+    assert.equal(frozen.view(1001).status, "source_frozen");
+    assert.equal(frozen.view(1002).status, "transport_stale");
+    const empty = fresh();
+    assert.equal(empty.view(500).status, "unavailable");
+    assert.equal(empty.view(501).status, "transport_stale");
+});
+
+test("60 seconds of repeated running time cannot renew source validity; strict progress recovers", () => {
+    const r = fresh(), f = live(r);
+    for (let t = 20; t <= 60_000; t += 20) {
+        f.sequence++;
+        assert(r.receive(wire(f, t * 1000), t));
+        if (t > 501) assert.equal(r.view(t).status, "source_frozen");
+    }
+    advance(f);
+    r.clock.observe({ clock_id: "h1", host_time_us: 60_001_000 }, 60_001, 60_001);
+    assert(r.receive(wire(f, 60_001_000), 60_001));
+    assert.equal(r.view(60_001).status, "valid");
+});
+
+test("conservative host age bound rejects delayed stream even when source and arrivals progress", () => {
+    const r = fresh(), f = frame();
+    assert(r.receive(wire(f, 900000), 900));
+    advance(f);
+    assert(r.receive(wire(f, 902000), 1000));
+    assert.equal(r.view(1000).delayMs, 100);
+    assert.equal(r.view(1000).status, "valid");
+    assert.equal(r.view(1000.001).status, "transport_delayed");
+    advance(f);
+    assert(r.receive(wire(f, 903000), 1030));
+    assert.equal(r.view(1030).status, "transport_delayed");
+    advance(f);
+    assert(r.receive(wire(f, 1040000), 1040));
+    assert.equal(r.view(1040).status, "valid");
+    r.clock.reset();
+    assert.equal(r.view(1040).status, "clock_unavailable");
+});
+
+test("clock uncertainty uses upper round-trip bound and expiration", () => {
+    const c = new HostTime();
+    assert(c.observe({ clock_id: "a", host_time_us: 1000000 }, 20, 40));
+    // True host/browser epoch offset is unknown; no midpoint is assumed.
+    assert(Math.abs(c.upperAgeMs("a", 990000, 40)! - 31.02) < 1e-9);
+    assert.equal(c.upperAgeMs("b", 990000, 40), null);
+    assert.equal(c.upperAgeMs("a", 999999999, 40), null);
+    assert.equal(c.upperAgeMs("a", 990000, 2541), null);
+    assert(!c.observe({ clock_id: "a", host_time_us: 0 }, 50, 49));
+    assert(!c.observe({ clock_id: "a", host_time_us: 0 }, 0, 1001));
+    assert(!c.observe({ clock_id: "a", host_time_us: 999999 }, 41, 42));
+    assert.equal(c.upperAgeMs("a", 990000, 42), null);
+});
+
+test("late raw delivery does not mask clock regression fault, null retains high-water", () => {
+    const r = fresh(), f = frame();
+    f.acquisition = raw(461538);
+    assert(r.receive(wire(f), 0));
+    advance(f);
+    f.attitude.state = "invalid";
+    f.attitude.fault = "clock_regression";
+    f.attitude.reference_ready = false;
+    f.operation = { state: "inhibited", stop_reason: "estimator_fault" };
+    f.acquisition = raw(454326);
+    assert(r.receive(wire(f, 1000), 1));
+    assert.equal(r.view(1).status, "inhibited");
+    assert.equal(r.view(1).acquisition, "out_of_sequence");
+    assert.equal(r.view(1).frame?.attitude.fault, "clock_regression");
+    for (const t of [454326, f.time_us + 1, null, 454326, 461538]) {
+        f.sequence++;
+        f.acquisition = t === null ? null : raw(t);
+        assert(r.receive(wire(f, 1000), 2));
+        assert.equal(r.view(2).acquisition, t === null ? "unavailable" : t === 461538 ? "stale" : "out_of_sequence");
+    }
+});
+
+test("optional wheel geometry change suspends interpretation until epoch change", () => {
+    const r = fresh(), f = frame();
+    f.wheels = { sample_time_us: f.time_us, track_width_um: 100000,
+        left: { emitted_steps: 30, radius_um: 50000, steps_per_revolution: 200 },
+        right: { emitted_steps: -30, radius_um: 50000, steps_per_revolution: 200 } };
+    assert(r.receive(wire(f), 0));
+    assert.equal(r.view(0).wheels, "available");
+    advance(f);
+    f.wheels.left.radius_um++;
+    assert(r.receive(wire(f), 1));
+    assert.equal(r.view(1).wheels, "geometry_changed");
+    const wheels = f.wheels;
+    f.wheels = null; f.sequence++;
+    assert(r.receive(wire(f), 2));
+    f.wheels = wheels; f.sequence++;
+    assert(r.receive(wire(f), 3));
+    assert.equal(r.view(3).wheels, "geometry_changed");
+    f.stream_id = "new"; f.sequence = 0;
+    assert(r.receive(wire(f), 4));
+    assert.equal(r.view(4).wheels, "available");
+});
+
+test("reject frame ordering violations without renewing timers or changing retained state", () => {
+    for (const alter of [
+        (f: Frame) => { f.sequence--; }, (f: Frame) => { f.time_us -= 200; },
+        (f: Frame) => { f.source_kind = "real"; }, (f: Frame) => { f.attitude.raw_score_q16--; f.attitude.effective_score_q16--; },
+        (f: Frame) => { f.attitude.sample_time_us!--; }, (f: Frame) => { f.stream_id = "new"; },
+    ]) {
+        const r = fresh(), f = live(r); const prior = r.view(1).frame;
+        advance(f); alter(f);
+        assert(!r.receive(wire(f), 400));
+        assert.equal(r.view(400).status, "data_error");
+        assert.deepEqual(r.view(400).frame, prior);
+        assert.equal(r.view(502).status, "transport_stale");
+    }
+    const r = fresh(), f = live(r);
+    advance(f); assert(!r.receive(wire(f, 0, "other"), 2));
+    assert(!r.receive(new ArrayBuffer(4), 3));
+    f.stream_id = "new"; f.sequence = 0;
+    assert(r.receive(wire(f), 4));
+    f.stream_id = "session_01";
+    assert(!r.receive(wire(f), 5));
+});
+
+test("terminal heartbeats, precedence and real pause rejection", () => {
+    const r = fresh(), f = live(r);
+    advance(f); terminal(f);
+    assert(r.receive(wire(f, 2000), 2));
+    assert.equal(r.view(2).status, "inhibited");
+    f.sequence++;
+    assert(r.receive(wire(f, 202000), 202));
+    assert.equal(r.view(202).frame?.end_reason, "protection");
+    f.sequence++; f.time_us++;
+    assert(!r.receive(wire(f, 203000), 203));
+    assert.equal(r.view(203).status, "data_error");
+    assert.equal(r.view(203).frame?.operation.stop_reason, "watchdog");
+    r.close(); assert.equal(r.view(204).status, "disconnected");
+    assert.equal(r.view(204).frame?.end_reason, "protection");
+    const other = fresh(), g = frame();
+    g.source_kind = "real"; g.run_state = "paused";
+    assert(!other.receive(wire(g), 0));
+});
+
+test("source-neutral estimator, pause/resume and GyroOnly degradation", () => {
+    for (const kind of ["real", "simulated", "replay"] as const) {
+        const r = fresh(), f = frame(); f.source_kind = kind;
+        live(r, f);
+        assert.equal(r.view(1).status, "valid");
+        advance(f);
+        f.attitude.state = "gyro_only"; f.attitude.reference_ready = false;
+        f.attitude.effective_score_q16 = 0; f.attitude.sample_time_us!++;
+        assert(r.receive(wire(f, 2000), 2));
+        assert.equal(r.view(2).status, "degraded");
+        if (kind !== "real") {
+            f.sequence++; f.run_state = "paused";
+            assert(r.receive(wire(f, 3000), 3));
+            assert.equal(r.view(3).status, "paused");
+            f.sequence++; f.run_state = "running";
+            assert(r.receive(wire(f, 4000), 4));
+            assert.equal(r.view(4).status, "awaiting_progress");
+            advance(f);
+            assert(r.receive(wire(f, 5000), 5));
+            assert.equal(r.view(5).status, "degraded");
+        }
+    }
+});
+
+test("fault, lifecycle, clock and stale display priority", () => {
+    const cases: Array<[Status, (f: Frame) => void]> = [
+        ["inhibited", f => { f.operation = { state: "inhibited", stop_reason: "watchdog" }; f.run_state = "paused"; }],
+        ["invalid", f => { f.attitude.state = "invalid"; f.attitude.fault = "clock_regression"; f.attitude.reference_ready = false; f.run_state = "paused"; }],
+        ["ended", f => { f.run_state = "ended"; f.end_reason = "completed"; }],
+        ["paused", f => { f.run_state = "paused"; }],
+    ];
+    for (const [status, mutate] of cases) {
+        const r = fresh(), f = frame(); mutate(f);
+        assert(r.receive(wire(f), 0));
+        assert.equal(r.view(0).status, status);
+        assert.equal(r.view(501).status, "transport_stale");
+    }
+});
+
+test("source frozen outranks an observed inhibition but never erases its reason", () => {
+    const r = fresh(), f = live(r);
+    f.operation = { state: "inhibited", stop_reason: "watchdog" };
+    f.sequence++;
+    assert(r.receive(wire(f, 502000), 502));
+    assert.equal(r.view(502).status, "source_frozen");
+    assert.equal(r.view(502).frame?.operation.stop_reason, "watchdog");
+    assert(!r.view(502).live);
+});
+
+test("host stamp regression cannot refresh a valid arrival", () => {
+    const r = fresh(), f = frame();
+    assert(r.receive(wire(f, 1000), 1));
+    advance(f);
+    assert(r.receive(wire(f, 2000), 2));
+    advance(f);
+    assert(!r.receive(wire(f, 1999), 200));
+    assert.equal(r.view(200).status, "data_error");
+    assert.equal(r.view(503).status, "transport_stale");
+});

@@ -19,6 +19,13 @@ jobs:
         with:
           components: clippy, rustfmt
           targets: riscv32imafc-unknown-none-elf
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+        working-directory: crates/adele-web/web
+      - run: npm run check && npm test
+        working-directory: crates/adele-web/web
       - run: rustc -Vv && cargo -V && rustfmt -V && cargo clippy -V
       - run: git diff --check
       - run: cargo tree --workspace
