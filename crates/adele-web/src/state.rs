@@ -191,13 +191,19 @@ impl<'de> Deserialize<'de> for Unique {
     }
 }
 
+static VALIDATOR: OnceLock<jsonschema::Validator> = OnceLock::new();
+
 fn schema() -> &'static jsonschema::Validator {
-    static VALIDATOR: OnceLock<jsonschema::Validator> = OnceLock::new();
     VALIDATOR.get_or_init(|| {
         let v: Value = serde_json::from_str(include_str!("../../../docs/gui-state-v1.schema.json"))
             .expect("bundled schema JSON");
         jsonschema::validator_for(&v).expect("bundled v1 schema")
     })
+}
+
+/// Compile the frozen schema before accepting or publishing telemetry.
+pub fn prepare_schema() {
+    let _ = schema();
 }
 
 fn vector(v: &Value) -> [f64; 3] {
@@ -303,6 +309,11 @@ fn time_status(block: &Value, time: u64, high: &mut Option<u64>) -> OptionalStat
 }
 
 impl Ingress {
+    /// Last accepted producer state, without changing its source clock.
+    pub(crate) fn current(&self) -> Option<&Value> {
+        self.previous.as_ref()
+    }
+
     /// Returns optional block status separately; a late delivered sample
     /// never rejects a valid core fault. Call before broadcasting.
     pub fn accept(&mut self, v: &Value) -> Result<(OptionalStatus, OptionalStatus), &'static str> {
@@ -396,5 +407,14 @@ impl Ingress {
         }
         self.previous = Some(v.clone());
         Ok((raw, wheels))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hub_prepares_schema_before_first_frame() {
+        let _hub = crate::transport::Hub::default();
+        assert!(super::VALIDATOR.get().is_some());
     }
 }

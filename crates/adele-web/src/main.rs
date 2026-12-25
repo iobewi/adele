@@ -1,6 +1,6 @@
 //! GUI-02 host. The UI and simulator commands are later stages.
 use adele_web::state;
-use adele_web::transport::{router, Hub};
+use adele_web::transport::{serve, Hub};
 use balance_sim::closed_loop::{trial, Fixture};
 use balance_sim::control_adapter::CommittedObservation;
 use serde_json::{json, Value};
@@ -17,18 +17,6 @@ fn emit(hub: &Hub, frame: &mut Value, sequence: &mut u64) -> Result<(), &'static
     hub.publish(frame.clone())?;
     *sequence += 1;
     Ok(())
-}
-
-fn heartbeat(hub: &Hub, mut frame: Value, mut sequence: u64) {
-    if frame["run_state"] != "ended" {
-        return;
-    }
-    loop {
-        thread::sleep(Duration::from_millis(200));
-        if emit(hub, &mut frame, &mut sequence).is_err() {
-            return;
-        }
-    }
 }
 
 fn simulation(hub: Hub, fixture: Fixture) {
@@ -86,19 +74,15 @@ fn simulation(hub: Hub, fixture: Fixture) {
             if frame["operation"]["state"] != "inhibited" {
                 frame["operation"] = json!({"state":"unknown","stop_reason":null});
             }
-            if emit(&hub, &mut frame, &mut sequence).is_err() {
-                return;
-            }
+            let _ = emit(&hub, &mut frame, &mut sequence);
         }
     }
-    heartbeat(&hub, frame, sequence);
 }
 
 // Trusted local producer stub/adapter: stdin JSON Lines, not a network
 // control path. No hardware access or source identity inferred from pose.
 fn real_ingress(hub: Hub) {
     let stdin = io::stdin();
-    let mut last = None;
     let mut input = stdin.lock();
     loop {
         let mut bytes = Vec::new();
@@ -133,15 +117,10 @@ fn real_ingress(hub: Hub) {
             eprintln!("wrong ingress source");
             continue;
         }
-        if let Err(error) = hub.publish(frame.clone()) {
+        if let Err(error) = hub.publish(frame) {
             eprintln!("ingress rejected: {error}");
             continue;
         }
-        last = Some(frame);
-    }
-    if let Some(frame) = last {
-        let sequence = frame["sequence"].as_u64().unwrap_or(0) + 1;
-        heartbeat(&hub, frame, sequence);
     }
 }
 
@@ -171,6 +150,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     println!("http://127.0.0.1:{port} (mode {mode}, read-only)");
-    axum::serve(listener, router(hub, port)).await?;
+    serve(listener, hub, port).await?;
     Ok(())
 }

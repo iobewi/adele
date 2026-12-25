@@ -1,4 +1,4 @@
-use adele_web::transport::{router, Hub};
+use adele_web::transport::Hub;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -25,7 +25,7 @@ async fn local_upgrade_requires_exact_host_and_origin() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
-        axum::serve(listener, router(Hub::default(), port))
+        adele_web::transport::serve(listener, Hub::default(), port)
             .await
             .unwrap();
     });
@@ -52,8 +52,12 @@ async fn websocket_order_epochs_and_read_only() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let hub = Hub::default();
-    let app = router(hub.clone(), port);
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = hub.clone();
+    tokio::spawn(async move {
+        adele_web::transport::serve(listener, server, port)
+            .await
+            .unwrap()
+    });
     let mut request = format!("ws://127.0.0.1:{port}/api/v1/state")
         .into_client_request()
         .unwrap();
@@ -113,4 +117,239 @@ async fn websocket_order_epochs_and_read_only() {
         .await
         .unwrap();
     assert!(matches!(response, Some(Ok(Message::Close(_))) | None));
+}
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+
+type Client = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
+
+async fn connect(port: u16) -> Client {
+    let mut request = format!("ws://127.0.0.1:{port}/api/v1/state")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "origin",
+        format!("http://127.0.0.1:{port}").parse().unwrap(),
+    );
+    tokio_tungstenite::connect_async(request).await.unwrap().0
+}
+
+fn example() -> Value {
+    serde_json::from_str(
+        include_str!("../../../docs/gui-design.md")
+            .split("```json\n")
+            .nth(1)
+            .unwrap()
+            .split("```")
+            .next()
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+async fn next_state(client: &mut Client) -> Value {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match client.next().await.unwrap().unwrap() {
+                Message::Text(text) => return serde_json::from_str(&text).unwrap(),
+                Message::Ping(_) => client.flush().await.unwrap(),
+                other => panic!("unexpected frame: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("state delivery")
+}
+
+#[tokio::test]
+async fn missed_pong_closes_only_the_unresponsive_client() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hub = Hub::default();
+    let server = hub.clone();
+    tokio::spawn(async move {
+        adele_web::transport::serve(listener, server, port)
+            .await
+            .unwrap()
+    });
+
+    let mut slow = connect(port).await;
+    let mut healthy = connect(port).await;
+    // Do not poll the slow socket, so no automatic Pong can be generated.
+    // Send unrelated Pongs periodically; they must never clear the challenge.
+    let start = tokio::time::Instant::now();
+    for i in 0..15 {
+        let mut frame = example();
+        frame["sequence"] = json!(i);
+        frame["time_us"] = json!(1_000_000 + i * 100);
+        hub.publish(frame).unwrap();
+        assert_eq!(next_state(&mut healthy).await["sequence"], i);
+        if i < 7 {
+            slow.send(Message::Pong(vec![0xff; 8].into()))
+                .await
+                .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(70)).await;
+    }
+    assert!(start.elapsed() >= Duration::from_millis(1000));
+    // The OS had room for all frames, so queue lag cannot be the reason.
+    // Consume pending messages only *after* the challenge has expired.
+    let received = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            match slow.next().await {
+                Some(Ok(Message::Close(_))) | None => break true,
+                Some(Err(_)) => break true,
+                _ => {}
+            }
+        }
+    })
+    .await;
+    assert_eq!(received, Ok(true));
+    let mut frame = example();
+    frame["sequence"] = json!(15);
+    frame["time_us"] = json!(1_001_500);
+    hub.publish(frame).unwrap();
+    assert_eq!(next_state(&mut healthy).await["sequence"], 15);
+}
+
+#[tokio::test]
+async fn terminal_heartbeat_preserves_state_and_does_not_consume_producer_sequence() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hub = Hub::default();
+    let server = hub.clone();
+    tokio::spawn(async move {
+        adele_web::transport::serve(listener, server, port)
+            .await
+            .unwrap()
+    });
+    let mut client = connect(port).await;
+    let mut frame = example();
+    frame["source_kind"] = json!("real");
+    frame["operation"] = json!({"state":"inhibited","stop_reason":"external_inhibit"});
+    frame["run_state"] = json!("ended");
+    frame["end_reason"] = json!("protection");
+    hub.publish(frame.clone()).unwrap();
+    let first = next_state(&mut client).await;
+    for i in 1..=4 {
+        let next = tokio::time::timeout(Duration::from_millis(250), next_state(&mut client))
+            .await
+            .expect("terminal heartbeat interval");
+        let mut expected = first.clone();
+        expected["sequence"] = json!(i);
+        assert_eq!(next, expected);
+    }
+    let mut newcomer = connect(port).await;
+    let current = next_state(&mut newcomer).await;
+    assert_eq!(current["sequence"], 0);
+    assert_ne!(current["stream_id"], first["stream_id"]);
+    assert_eq!(current["end_reason"], "protection");
+    assert_eq!(current["time_us"], first["time_us"]);
+
+    // Heartbeats must not use the producer's next sequence; new input is
+    // still accepted, and a new running epoch stops the terminal heartbeat.
+    frame["sequence"] = json!(1);
+    hub.publish(frame).unwrap();
+    let mut running = example();
+    running["source_kind"] = json!("real");
+    running["stream_id"] = json!("next_session");
+    hub.publish(running).unwrap();
+    loop {
+        if next_state(&mut newcomer).await["run_state"] == "running" {
+            break;
+        }
+    }
+    // A reconnect while the source is quiet must immediately get the last
+    // running state, not wait for a fresh producer update.
+    let mut reconnect = connect(port).await;
+    let last = next_state(&mut reconnect).await;
+    assert_eq!(last["sequence"], 0);
+    assert_eq!(last["run_state"], "running");
+    assert_eq!(last["time_us"], 1_000_000);
+    // A real source can remain quiet; control pings are not data heartbeats.
+    let quiet = tokio::time::timeout(Duration::from_millis(650), async {
+        loop {
+            match newcomer.next().await.unwrap().unwrap() {
+                Message::Text(_) => panic!("fabricated running heartbeat"),
+                Message::Ping(_) => newcomer.flush().await.unwrap(),
+                other => panic!("unexpected frame: {other:?}"),
+            }
+        }
+    })
+    .await;
+    assert!(quiet.is_err());
+}
+
+#[tokio::test]
+async fn stdin_terminal_with_open_pipe_is_kept_alive() {
+    use std::io::Write;
+    use std::process::{Child, Command, Stdio};
+
+    struct ServerProcess(Child);
+    impl Drop for ServerProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut process = ServerProcess(
+        Command::new(env!("CARGO_BIN_EXE_adele-web"))
+            .args(["stdin", &port.to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut client = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let mut request = format!("ws://127.0.0.1:{port}/api/v1/state")
+                .into_client_request()
+                .unwrap();
+            request.headers_mut().insert(
+                "origin",
+                format!("http://127.0.0.1:{port}").parse().unwrap(),
+            );
+            if let Ok((client, _)) = tokio_tungstenite::connect_async(request).await {
+                break client;
+            }
+            assert!(process.0.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let mut frame = example();
+    frame["source_kind"] = json!("real");
+    frame["run_state"] = json!("ended");
+    frame["end_reason"] = json!("protection");
+    frame["operation"] = json!({"state":"inhibited","stop_reason":"external_inhibit"});
+    let input = process.0.stdin.as_mut().unwrap();
+    writeln!(input, "{frame}").unwrap();
+    input.flush().unwrap();
+
+    let first = next_state(&mut client).await;
+    assert_eq!(first["end_reason"], "protection");
+    // Keep stdin open across several heartbeat intervals (and beyond 500 ms).
+    for i in 1..=4 {
+        let next = tokio::time::timeout(Duration::from_millis(250), next_state(&mut client))
+            .await
+            .expect("terminal heartbeat interval");
+        let mut expected = first.clone();
+        expected["sequence"] = json!(i);
+        assert_eq!(next, expected);
+    }
+    assert!(process.0.try_wait().unwrap().is_none());
+    let mut newcomer = connect(port).await;
+    let current = next_state(&mut newcomer).await;
+    assert_eq!(current["end_reason"], "protection");
+    assert_eq!(current["time_us"], first["time_us"]);
+    assert_eq!(current["sequence"], 0);
 }
