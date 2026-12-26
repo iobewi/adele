@@ -17,7 +17,7 @@ including the 7,000 µs source-age gate and display fault precedence, remain.
 | Source publication | nominal 60 Hz (16.67 ms), unchanged |
 | Reference useful link throughput | 100,000 bytes/s (0.8 Mbit/s), bidirectional responsive link; not a hard throughput admission gate |
 | Host-to-browser transition dispatch | existing 50 ms target on responsive local reference host |
-| Host publication-to-display age upper bound | at most 100 ms for any displayed live Valid or GyroOnly attitude |
+| Host publication-to-display age upper bound | at most 100 ms at each validity calculation authorizing live Valid or GyroOnly attitude |
 | Source sample age | at most 7,000 µs, unchanged |
 | Source progress and valid-envelope liveness | strictly more than 500 ms causes frozen/stale respectively, unchanged |
 
@@ -90,6 +90,11 @@ An absent, mismatched, expired, regressing or inconsistent bracket
 not clamp a future stamp to fresh. Recompute U at every display refresh,
 not just at envelope receipt. At 100 ms inclusive the delay gate passes;
 above 100 ms it fails even while valid frames and source progress continue.
+This bound applies at the instant of the validity calculation, not
+continuously to pixels retained until the next render. Independent GUI-03
+qualification observed up to 128 ms of visible age; throttling or
+suspension may extend it further. GUI-05 owns rendering qualification.
+The 100 ms calculation threshold is unchanged.
 This is a conservative software estimate under the clock-rate and
 monotonicity assumptions; verify these in the reference environment.
 Background suspension invalidates the bracket; on return reconnect and
@@ -125,7 +130,22 @@ The upper delay is also displayed independently when available; higher
 priority statuses never erase known fault/stop/end reasons. Freeze,
 disconnect and malformed frame timers retain their original semantics.
 Optional acquisition/wheels remain independently checked, never a
-substitute for the attitude. The GUI cannot prove freshness upstream
+substitute for the attitude. Report each raw accelerometer and gyro
+measurement status separately (available, missing, saturated, invalid).
+Label retained optional observations historical when disconnected, delayed,
+source-frozen, paused, ended, rejected, or awaiting source progress/clock
+evidence. Optional chronology/geometry failures are unusable independently
+of attitude validity. Show sample time and age at capture in source time,
+not an inferred current sample age. A fresh optional observation may coexist
+with invalid or inhibited attitude.
+
+For a closed socket or an open socket without a valid envelope for more
+than 500 ms, schedule a single reconnect after 1.5 s, cancel it when
+transport recovers, and recheck the condition before connecting. Pause
+automatic retries while hidden, reconnect on visibility return; source
+freeze or estimator faults alone do not trigger a retry.
+
+The GUI cannot prove freshness upstream
 of the host or motor safety, and offers no control.
 
 ## 5. Acceptance

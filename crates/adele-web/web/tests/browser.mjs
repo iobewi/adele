@@ -79,17 +79,48 @@ try {
     const real = await server("stdin");
     const input = structuredClone(example);
     input.source_kind = "real";
+    input.acquisition = { sample_time_us: input.time_us,
+        specific_force_ug: { status: "saturated", value: null },
+        angular_velocity_mdeg_s: { status: "missing", value: null } };
+    input.wheels = { sample_time_us: input.time_us, track_width_um: 100000,
+        left: { emitted_steps: 0, radius_um: 50000, steps_per_revolution: 200 },
+        right: { emitted_steps: 0, radius_um: 50000, steps_per_revolution: 200 } };
     const emit = () => real.child.stdin.write(JSON.stringify(input) + "\n");
     emit();
     await sleep(100);
     const reopened = await newPage();
     await reopened.goto(real.url);
     await status(reopened, "AWAITING PROGRESS");
+    const initialEpoch = await reopened.locator("#epoch").textContent();
     await status(reopened, "TRANSPORT STALE");
+    assert.match(await reopened.locator("#raw").textContent(), /^Historical/);
+    assert.equal(await reopened.locator("#wheels").textContent(), "Historical");
     input.sequence++; input.time_us += 100; emit();
     // Require actual source progress after the cached epoch state.
     await status(reopened, "VALID");
     assert.equal(await reopened.locator("#source").textContent(), "real");
+    assert.equal(await reopened.locator("#raw").textContent(), "Current · 0/2 measurements reported available");
+    assert.equal(await reopened.locator("#raw-accel").textContent(), "Current · saturated");
+    assert.equal(await reopened.locator("#raw-gyro").textContent(), "Current · missing");
+    assert.equal(await reopened.locator("#wheels").textContent(), "Current");
+    assert.match(await reopened.locator("#raw-time").textContent(), /age at capture 0.100 ms/);
+    // Recovery cancels a pending retry. Keep producing across its deadline.
+    for (let n = 0; n < 40; n++) {
+        await sleep(50);
+        input.sequence++; input.time_us += 100; emit();
+    }
+    assert.equal(await reopened.locator("#epoch").textContent(), initialEpoch);
+    // Silence genuinely lasting beyond the retry interval creates a new
+    // stream, and the cached running observation cannot become live.
+    await status(reopened, "TRANSPORT STALE");
+    await reopened.waitForFunction(epoch => {
+        const current = document.getElementById("epoch")?.textContent;
+        return current && current !== "—" && current !== epoch;
+    }, initialEpoch, { timeout: 5000 });
+    assert.equal(await reopened.locator("#pose-kind").textContent(), "Historical");
+    assert.match(await reopened.locator("#raw").textContent(), /^Historical/);
+    input.sequence++; input.time_us += 100; emit();
+    await status(reopened, "VALID");
     input.sequence++; input.time_us += 100;
     input.run_state = "ended"; input.end_reason = "protection";
     input.operation = { state: "inhibited", stop_reason: "watchdog" };

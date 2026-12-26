@@ -1,5 +1,7 @@
 import { Receiver, type View } from "./receiver";
 import { decodeClock } from "./state";
+import { describeObservations } from "./observations";
+import { shouldReconnect } from "./reconnect";
 
 const receiver = new Receiver();
 const protocol = "adele-timed-v1";
@@ -74,10 +76,39 @@ function paint() {
     set("source-time", dt(f?.time_us));
     set("epoch", f?.stream_id ?? "—");
     set("sequence", f ? String(f.sequence) : "—");
-    set("raw", text(view.acquisition));
-    set("wheels", text(view.wheels));
+    const observations = describeObservations(view);
+    set("raw", observations.raw);
+    set("raw-accel", observations.accel);
+    set("raw-gyro", observations.gyro);
+    set("raw-time", observations.rawTime);
+    set("wheels", observations.wheels);
+    set("wheels-time", observations.wheelsTime);
     byId("error").hidden = view.error === null;
     set("error", view.error ?? "");
+    updateReconnect(view);
+}
+
+function clearReconnect() {
+    if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+}
+
+function retryNeeded(view: View) {
+    const state = socket?.readyState;
+    return shouldReconnect(view.status, state === WebSocket.OPEN ? "open"
+        : state === WebSocket.CLOSED ? "closed" : "other", document.hidden);
+}
+
+function updateReconnect(view: View) {
+    if (!retryNeeded(view)) {
+        clearReconnect();
+    } else if (reconnectTimer === undefined) {
+        const id = generation;
+        reconnectTimer = window.setTimeout(() => {
+            reconnectTimer = undefined;
+            if (id === generation && retryNeeded(receiver.view(performance.now()))) connect();
+        }, 1500);
+    }
 }
 
 async function synchronize(id: number) {
@@ -104,7 +135,7 @@ function connect() {
     generation++;
     const id = generation;
     synchronizing = false;
-    if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
+    clearReconnect();
     receiver.close();
     socket?.close();
     const url = new URL("/api/v1/state", location.href);
@@ -131,7 +162,6 @@ function connect() {
         if (id !== generation) return;
         receiver.close();
         paint();
-        reconnectTimer = window.setTimeout(connect, 1500);
     });
     ws.addEventListener("error", () => {
         if (id === generation) ws.close();

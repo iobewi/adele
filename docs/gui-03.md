@@ -71,3 +71,25 @@ SIM-00 component/source identity before retaining its campaign proofs.
 No physical operation, GUI-04 or merge. O-1/O-3 of GUI-02 and historical
 SIM-00 observations remain open; R1-O1/R1-O2 require independent closure
 using this implementation.
+
+
+## GUI-03-R1 — Display provenance and silent transport recovery
+
+Following independent GUI-03 qualification (PASS, minor display findings):
+- m-1: distinguish raw measurement status from optional block validity;
+  acceleration and gyro each show their reported status, and the block
+  reports the number of measurements marked available.
+- m-2: identify historical or unusable acquisition and wheel observations;
+  show source sample time and age at capture, not a current absolute age.
+- O-1: retry a silent open WebSocket using the same single 1.5 s retry
+  interval as a closed transport; recovery cancels the retry, and cached
+  observations still require actual source progress.
+- Clarify the 100 ms bound at validity calculation, without changing its
+  threshold. Rendering throttling (O-2) remains for GUI-05; desktop
+  Windows/WSL clock behavior is still to be measured.
+
+The browser smoke test now exercises absent/saturated measurements,
+historical observations, cancellation of a pending retry, and recovery
+after an actually silent transport. The numeric layout is retained pending
+Lionel's review; no plots, new telemetry or 3D rendering are introduced.
+The receiver, host, schema, SIM-00 sources and CI remain unchanged.

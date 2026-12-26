@@ -1,3 +1,5 @@
+import { describeObservations } from "../src/observations";
+import { shouldReconnect } from "../src/reconnect";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -325,4 +327,62 @@ test("host stamp regression cannot refresh a valid arrival", () => {
     assert(!r.receive(wire(f, 1999), 200));
     assert.equal(r.view(200).status, "data_error");
     assert.equal(r.view(503).status, "transport_stale");
+});
+
+test("optional observations distinguish measurement quality and independent freshness", () => {
+    const r = fresh(), f = frame();
+    f.acquisition = raw(f.time_us);
+    f.wheels = { sample_time_us: f.time_us, track_width_um: 100000,
+        left: { emitted_steps: 0, radius_um: 50000, steps_per_revolution: 200 },
+        right: { emitted_steps: 0, radius_um: 50000, steps_per_revolution: 200 } };
+    const first = live(r, f);
+    const v = r.view(1);
+    assert.equal(describeObservations(v).raw, "Current · 1/2 measurements reported available");
+    assert.equal(describeObservations(v).gyro, "Current · missing");
+    assert.equal(describeObservations(v).wheels, "Current");
+    assert.match(describeObservations(v).rawTime, /age at capture 0.100 ms$/);
+    for (const status of ["missing", "saturated", "invalid"] as const) {
+        const copy = structuredClone(v);
+        copy.frame!.acquisition!.specific_force_ug = { status, value: null };
+        assert.equal(describeObservations(copy).raw, "Current · 0/2 measurements reported available");
+        assert.equal(describeObservations(copy).accel, "Current · " + status);
+    }
+    for (const change of [
+        { connected: false }, { progressed: false }, { error: "bad" },
+        { arrivalAgeMs: 501 }, { progressAgeMs: 501 }, { delayMs: 100.001 }, { delayMs: null },
+    ]) {
+        const h = describeObservations({ ...v, ...change });
+        assert.match(h.raw, /^Historical/);
+        assert.equal(h.wheels, "Historical");
+    }
+    for (const run_state of ["paused", "ended"] as const) {
+        const d = describeObservations({ ...v, frame: { ...first, run_state } });
+        assert.match(d.raw, /^Historical/);
+        assert.equal(d.wheels, "Historical");
+    }
+    assert.equal(describeObservations({ ...v, delayMs: 100, arrivalAgeMs: 500, progressAgeMs: 500 }).wheels, "Current");
+    assert.equal(describeObservations({ ...v, status: "inhibited", live: false }).wheels, "Current");
+    assert.equal(describeObservations({ ...v, status: "invalid", live: false }).accel, "Current · available");
+    for (const status of ["stale", "out_of_sequence", "geometry_changed"] as const) {
+        const d = describeObservations({ ...v, acquisition: status, wheels: status });
+        assert.match(d.raw, /^Unusable/);
+        assert.match(d.wheels, /^Unusable/);
+    }
+    assert.equal(describeObservations({ ...v, frame: { ...first, acquisition: null, wheels: null },
+        acquisition: "unavailable", wheels: "unavailable" }).raw, "Unavailable");
+    r.close();
+    assert.match(describeObservations(r.view(2)).raw, /^Historical/);
+});
+
+test("reconnect only on closed or silent transport, never source or estimator issues", () => {
+    const statuses: Status[] = ["disconnected", "transport_stale", "data_error", "unavailable",
+        "source_frozen", "inhibited", "invalid", "ended", "paused", "uninitialized",
+        "initializing", "stale", "awaiting_progress", "clock_unavailable", "transport_delayed", "degraded", "valid"];
+    for (const status of statuses) {
+        assert.equal(shouldReconnect(status, "open", false), status === "transport_stale");
+        assert.equal(shouldReconnect(status, "closed", false), true);
+        assert.equal(shouldReconnect(status, "other", false), false);
+        assert.equal(shouldReconnect(status, "open", true), false);
+        assert.equal(shouldReconnect(status, "closed", true), false);
+    }
 });
