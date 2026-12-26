@@ -50,3 +50,33 @@ dd { margin: 0; text-align: right; overflow-wrap: anywhere; max-width: 65%; font
 footer { display: flex; justify-content: space-between; gap: 12px; margin-top: 19px; }
 @media (max-width: 760px) { .columns { grid-template-columns: 1fr; } .metrics { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 420px) { main { padding: 15px 12px; } .panel { padding: 15px; } .connection { flex-wrap: wrap; justify-content: flex-end; } footer { flex-direction: column; } .metrics strong { font-size: 21px; } }
+
+/* Exploratory, read-only chart layout. No change to receiver semantics. */
+main { max-width: 1440px; }
+.summary { padding: 18px 22px; }
+.status { font-size: clamp(22px, 3vw, 29px); margin: 5px 0 12px; }
+.transport-details summary, .full-diagnostics summary { color: var(--muted); font-size: 13px; cursor: pointer; padding: 8px 0; }
+.dashboard { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 16px; }
+.robot-schematic { width: 100%; height: 245px; display: block; margin-top: 6px; background: #141d26; border-radius: 8px; }
+.chart-card { padding: 17px 18px; min-width: 0; display: flex; flex-direction: column; }
+.chart-card canvas { display: block; width: 100%; height: 185px; margin-top: 6px; }
+.dashboard .chart-card canvas { height: 245px; flex: 1 1 auto; }
+.chart-unit { color: var(--muted); font-size: 12px; }
+.plot-state { font-size: 12px; color: var(--muted); min-height: 18px; line-height: 1.5; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.plot-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 25px 0 10px; }
+.plot-toolbar .notice { margin-top: 5px; }
+.plot-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+select { background: #263545; color: var(--text); border: 1px solid #42566b; border-radius: 8px; padding: 8px; font: inherit; }
+button[aria-pressed="true"] { border-color: var(--warn); color: var(--warn); }
+.chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.chart-legend { display: flex; gap: 15px; color: var(--muted); font-size: 12px; margin-top: 10px; flex-wrap: wrap; }
+.chart-legend span:before { content: ""; display: inline-block; background: #62d7b4; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; }
+.chart-legend span:nth-child(2):before { background: #79abf9; }
+.chart-legend span:nth-child(3):before { background: #f0bf75; }
+.chart-legend .limit-key:before { background: #b36b62 !important; }
+.full-diagnostics { margin-top: 22px; }
+.full-diagnostics summary { margin-bottom: 6px; }
+@media (max-width: 760px) {
+  .dashboard, .chart-grid { grid-template-columns: 1fr; }
+  .plot-toolbar { align-items: start; flex-direction: column; }
+}

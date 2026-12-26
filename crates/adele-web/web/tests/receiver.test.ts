@@ -1,3 +1,4 @@
+import { PlotHistory, MAX_POINTS, HISTORY_US } from "../src/history";
 import { describeObservations } from "../src/observations";
 import { shouldReconnect } from "../src/reconnect";
 import { test } from "node:test";
@@ -385,4 +386,81 @@ test("reconnect only on closed or silent transport, never source or estimator is
         assert.equal(shouldReconnect(status, "open", true), false);
         assert.equal(shouldReconnect(status, "closed", true), false);
     }
+});
+
+test("chart history uses accepted timestamps, independent measurement quality, gaps and epochs", () => {
+    const r = fresh(), f = frame(), history = new PlotHistory();
+    f.acquisition = raw(f.time_us);
+    live(r, f);
+    const v = r.view(1);
+    history.record(v);
+    history.record(v);
+    assert.equal(history.series.pitch.points.length, 1);
+    assert.equal(history.series.pitch.points[0].time, f.attitude.sample_time_us);
+    assert.deepEqual(history.series.accel.points[0].values, [0, 0, 1]);
+    assert.equal(history.series.gyro.points.length, 0);
+    history.record({ ...v, live: false, status: "invalid" });
+    const newView = structuredClone(v);
+    newView.frame!.time_us += 1000;
+    newView.frame!.attitude.sample_time_us! += 1000;
+    newView.frame!.acquisition!.sample_time_us += 1000;
+    history.record(newView);
+    assert.equal(history.series.pitch.points.at(-1)!.gap, true);
+    assert.equal(history.series.accel.points.at(-1)!.gap, false);
+    history.record({ ...newView, connected: false, live: false });
+    const later = structuredClone(newView);
+    later.frame!.time_us += 1000;
+    later.frame!.attitude.sample_time_us! += 1000;
+    later.frame!.acquisition!.sample_time_us += 1000;
+    history.record(later);
+    assert.equal(history.series.accel.points.at(-1)!.gap, true);
+    later.frame!.stream_id = "new_epoch";
+    history.record(later);
+    assert.equal(history.series.pitch.points.length, 1);
+    assert.equal(history.epoch, "new_epoch");
+});
+
+test("wheel plots contain emitted STEP rate and relative commanded rotation, not displacement", () => {
+    const r = fresh(), f = frame(), history = new PlotHistory();
+    live(r, f);
+    const v = r.view(1);
+    v.frame!.wheels = { sample_time_us: f.time_us, track_width_um: 100000,
+        left: { emitted_steps: 100, radius_um: 50000, steps_per_revolution: 200 },
+        right: { emitted_steps: -100, radius_um: 50000, steps_per_revolution: 200 } };
+    v.wheels = "available";
+    history.record(v);
+    assert.equal(history.series.wheelRate.points.length, 0);
+    assert.deepEqual(history.series.wheelAngle.points[0].values, [0, 0]);
+    const next = structuredClone(v);
+    next.frame!.wheels!.sample_time_us += 10000;
+    next.frame!.time_us += 10000;
+    next.frame!.wheels!.left.emitted_steps += 2;
+    next.frame!.wheels!.right.emitted_steps -= 3;
+    history.record(next);
+    assert.deepEqual(history.series.wheelRate.points[0].values, [200, -300]);
+    assert(Math.abs(history.series.wheelAngle.points[1].values[0]! - 2 * Math.PI / 100) < 1e-12);
+    history.record({ ...next, wheels: "geometry_changed" });
+    next.frame!.wheels!.sample_time_us += 10000;
+    next.frame!.time_us += 10000;
+    history.record(next);
+    assert.equal(history.series.wheelRate.points.length, 1);
+    assert.deepEqual(history.series.wheelAngle.points.at(-1)!.values, [0, 0]);
+    assert.equal(history.series.wheelAngle.points.at(-1)!.gap, true);
+});
+
+test("chart retention is bounded by both time and count; delayed samples are not live", () => {
+    const r = fresh(), f = frame(), history = new PlotHistory();
+    live(r, f);
+    const v = r.view(1);
+    for (let i = 0; i < MAX_POINTS + 20; i++) {
+        v.frame!.time_us += 1;
+        v.frame!.attitude.sample_time_us! += 1;
+        history.record(v);
+    }
+    assert.equal(history.series.pitch.points.length, MAX_POINTS);
+    v.frame!.time_us += HISTORY_US + 1;
+    v.frame!.attitude.sample_time_us! += HISTORY_US + 1;
+    history.record({ ...v, status: "transport_delayed", live: false, delayMs: 125 });
+    assert.equal(history.series.pitch.points.length, 0);
+    assert.deepEqual(history.series.delay.points.at(-1)!.values, [125]);
 });

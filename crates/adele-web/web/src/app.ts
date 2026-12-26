@@ -2,6 +2,7 @@ import { Receiver, type View } from "./receiver";
 import { decodeClock } from "./state";
 import { describeObservations } from "./observations";
 import { shouldReconnect } from "./reconnect";
+import { initDashboard, updateDashboard } from "./dashboard";
 
 const receiver = new Receiver();
 const protocol = "adele-timed-v1";
@@ -86,6 +87,7 @@ function paint() {
     byId("error").hidden = view.error === null;
     set("error", view.error ?? "");
     updateReconnect(view);
+    updateDashboard(view);
 }
 
 function clearReconnect() {
@@ -179,5 +181,6 @@ document.addEventListener("visibilitychange", () => {
     paint();
 });
 function render() { paint(); requestAnimationFrame(render); }
+initDashboard();
 connect();
 requestAnimationFrame(render);

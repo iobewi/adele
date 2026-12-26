@@ -3,12 +3,17 @@ import type { Measurement } from "./state";
 
 // Optional observations have their own validity; estimator validity is not
 // evidence of raw measurement validity (nor a prerequisite for it).
-export function describeObservations(view: View) {
+export function currentObservationContext(view: View): boolean {
     const f = view.frame;
     const within = (value: number | null, limit: number) => value !== null && value >= 0 && value <= limit;
-    const current = view.connected && view.error === null && f?.run_state === "running"
+    return view.connected && view.error === null && f?.run_state === "running"
         && view.progressed && within(view.arrivalAgeMs, LIVENESS_MS)
         && within(view.progressAgeMs, LIVENESS_MS) && within(view.delayMs, DISPLAY_MAX_DELAY_MS);
+}
+
+export function describeObservations(view: View) {
+    const f = view.frame;
+    const current = currentObservationContext(view);
     const provenance = (status: OptionalStatus) => {
         switch (status) {
             case "available": return current ? "Current" : "Historical";

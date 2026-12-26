@@ -54,7 +54,19 @@ try {
     assert.equal(await page.locator("#pose-kind").textContent(), "Live tilt");
     const seq = Number(await page.locator("#sequence").textContent());
     await page.waitForFunction(n => Number(document.getElementById("sequence")?.textContent) > n + 10, seq);
-    if (process.env.ADELE_SCREENSHOT) await page.screenshot({ path: process.env.ADELE_SCREENSHOT });
+    await page.waitForFunction(() => document.getElementById("plot-state-pitch")?.textContent?.startsWith("Last recorded"));
+    assert.equal(await page.locator("#schematic-status").textContent(), "Live pitch · schematic");
+    await page.locator("#plot-window").selectOption("5");
+    await page.locator("#freeze-plots").click();
+    assert.equal(await page.locator("#freeze-plots").getAttribute("aria-pressed"), "true");
+    const frozenValue = await page.locator("#plot-state-pitch").textContent();
+    const before = Number(await page.locator("#sequence").textContent());
+    await page.waitForFunction(n => Number(document.getElementById("sequence")?.textContent) > n + 5, before);
+    assert.equal(await page.locator("#plot-state-pitch").textContent(), frozenValue);
+    await page.locator("#freeze-plots").click();
+    assert.equal(await page.locator("#freeze-plots").getAttribute("aria-pressed"), "false");
+    assert.equal(await page.locator("#status").textContent(), "VALID");
+    if (process.env.ADELE_SCREENSHOT) await page.screenshot({ path: process.env.ADELE_SCREENSHOT, fullPage: true });
     console.log("Browser F6: live production telemetry, source progress and same-origin assets");
     await page.close();
 
