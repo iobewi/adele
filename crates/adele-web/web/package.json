@@ -1,0 +1,19 @@
+{
+  "name": "adele-web-observer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node build.mjs --test",
+    "check": "node build.mjs --check",
+    "test:browser": "node tests/browser.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "ajv": "8.20.0",
+    "esbuild": "0.28.2",
+    "playwright": "1.62.1",
+    "typescript": "6.0.3"
+  }
+}

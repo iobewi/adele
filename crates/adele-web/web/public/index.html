@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Adèle — State observer</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand"><span class="mark" aria-hidden="true">A</span><div><h1>Adèle</h1><p>Telemetry observer · POC</p></div></div>
+      <div class="connection"><span id="link" class="pill" data-tone="muted">Disconnected</span><button id="reconnect" type="button">Reconnect</button></div>
+    </header>
+    <section class="summary panel" aria-labelledby="status-heading">
+      <div class="summary-head"><div><h2 id="status-heading">Attitude status</h2><p id="status" class="status" data-tone="muted" role="status" aria-live="polite">DISCONNECTED</p></div><div class="identity"><span class="label">Source</span><strong id="source">—</strong><span id="lifecycle">—</span></div></div>
+      <details class="transport-details"><summary>Transport diagnostics</summary><div class="metrics">
+        <div><span class="label">Source sample age</span><strong id="sample-age">—</strong><span class="limit">Limit 7 ms</span></div>
+        <div><span class="label">Host delay upper bound</span><strong id="delay">—</strong><span class="limit">Limit 100 ms</span></div>
+        <div><span class="label">Last valid arrival</span><strong id="arrival">—</strong><span class="limit">Limit 500 ms</span></div>
+        <div><span class="label">Last source progress</span><strong id="progress">—</strong><span class="limit">Limit 500 ms</span></div>
+      </div></details>
+      <p class="notice" id="notice">Waiting for the connection.</p>
+    </section>
+    <section class="dashboard" aria-label="Telemetry dashboard">
+      <section class="panel schematic-panel">
+        <div class="section-head"><h2>Robot attitude</h2><span id="schematic-status" class="pill" data-tone="muted">Unavailable</span></div>
+        <svg class="robot-schematic" viewBox="0 0 320 210" role="img" aria-label="Schematic side view, pitch only">
+          <defs><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#283747" stroke-width="0.8"/></pattern></defs>
+          <rect x="14" y="12" width="292" height="178" rx="8" fill="url(#grid)"/>
+          <path d="M25 181H295" stroke="#607387" stroke-width="1.5"/>
+          <path d="M160 22V181" stroke="#6bbaa8" stroke-dasharray="4 5"/>
+          <g id="robot-body" visibility="hidden">
+            <rect x="111" y="48" width="98" height="9" rx="3" fill="#43846a" stroke="#70b79f"/>
+            <rect x="103" y="87" width="114" height="10" rx="3" fill="#43846a" stroke="#70b79f"/>
+            <path d="M119 57V87M201 57V87" stroke="#a8bac7" stroke-width="5"/>
+            <rect x="139" y="32" width="42" height="15" rx="2" fill="#40758f" stroke="#81bbd6"/>
+            <rect x="116" y="98" width="88" height="30" rx="4" fill="#536676" stroke="#879aaa"/>
+            <circle cx="160" cy="148" r="33" fill="#18212b" stroke="#a0afbd" stroke-width="5"/>
+            <circle cx="160" cy="148" r="9" fill="#607587" stroke="#b3c4cf" stroke-width="2"/>
+          </g>
+          <text x="160" y="203" fill="#9cabb8" font-size="10" text-anchor="middle">Pitch only · no position or wheel rotation inferred</text>
+        </svg>
+        <p class="notice">Near-planar upright side view only; forward is right. CAD model not integrated.</p>
+      </section>
+      <section class="panel chart-card">
+        <div class="section-head"><h2>Pitch</h2><span class="chart-unit">°</span></div>
+        <canvas id="chart-pitch" aria-label="Pitch history in degrees"></canvas>
+        <p class="plot-state" id="plot-state-pitch">No samples</p>
+      </section>
+    </section>
+    <div class="plot-toolbar">
+      <div><h2>Telemetry history</h2><p id="plot-provenance" class="notice">Waiting for usable telemetry</p></div>
+      <div class="plot-controls"><label for="plot-window">Window</label><select id="plot-window"><option value="5">5 s</option><option value="10" selected>10 s</option><option value="30">30 s</option><option value="60">60 s</option></select><button id="freeze-plots" type="button" aria-pressed="false">Freeze plots</button></div>
+    </div>
+    <div class="chart-grid">
+      <section class="panel chart-card"><div class="section-head"><h2>Pitch rate</h2><span class="chart-unit">°/s</span></div>
+        <div class="chart-legend"><span>Pitch rate</span></div><canvas id="chart-rate" aria-label="Pitch rate history in °/s"></canvas><p class="plot-state" id="plot-state-rate">No samples</p></section>
+      <section class="panel chart-card"><div class="section-head"><h2>Raw accelerometer</h2><span class="chart-unit">g</span></div>
+        <div class="chart-legend"><span>X</span><span>Y</span><span>Z</span></div><canvas id="chart-accel" aria-label="Raw accelerometer history in g"></canvas><p class="plot-state" id="plot-state-accel">No samples</p></section>
+      <section class="panel chart-card"><div class="section-head"><h2>Raw gyroscope</h2><span class="chart-unit">°/s</span></div>
+        <div class="chart-legend"><span>X</span><span>Y</span><span>Z</span></div><canvas id="chart-gyro" aria-label="Raw gyroscope history in °/s"></canvas><p class="plot-state" id="plot-state-gyro">No samples</p></section>
+      <section class="panel chart-card"><div class="section-head"><h2>Estimator reference scores</h2><span class="chart-unit">%</span></div>
+        <div class="chart-legend"><span>Raw</span><span>Effective</span></div><canvas id="chart-score" aria-label="Estimator reference scores history in %"></canvas><p class="plot-state" id="plot-state-score">No samples</p></section>
+      <section class="panel chart-card"><div class="section-head"><h2>Emitted STEP rate</h2><span class="chart-unit">step/s</span></div>
+        <div class="chart-legend"><span>Left</span><span>Right</span></div><canvas id="chart-wheelRate" aria-label="Emitted STEP rate history in step/s"></canvas><p class="plot-state" id="plot-state-wheelRate">No samples</p></section>
+      <section class="panel chart-card"><div class="section-head"><h2>Relative commanded wheel angle</h2><span class="chart-unit">rad</span></div>
+        <div class="chart-legend"><span>Left</span><span>Right</span></div><canvas id="chart-wheelAngle" aria-label="Relative commanded wheel angle history in rad"></canvas><p class="plot-state" id="plot-state-wheelAngle">No samples</p></section>
+      <section class="panel chart-card"><div class="section-head"><h2>Host delay upper bound</h2><span class="chart-unit">ms</span></div>
+        <div class="chart-legend"><span>Upper bound</span><span class="limit-key">100 ms limit</span></div><canvas id="chart-delay" aria-label="Host delay upper bound history in ms"></canvas><p class="plot-state" id="plot-state-delay">No samples</p></section>
+
+    </div>
+    <details class="full-diagnostics" open><summary>Estimator and operation diagnostics</summary>
+    <div class="columns">
+      <section class="panel attitude" aria-labelledby="attitude-heading">
+        <div class="section-head"><h2 id="attitude-heading">Estimator projection</h2><span id="pose-kind" class="pill" data-tone="muted">Unavailable</span></div>
+        <div class="pose">
+          <div><span class="label">Pitch</span><strong id="pitch">—</strong><span class="unit">deg</span></div>
+          <div><span class="label">Pitch rate</span><strong id="rate">—</strong><span class="unit">deg/s</span></div>
+        </div>
+        <dl><div><dt>Estimator lifecycle</dt><dd id="estimator">—</dd></div><div><dt>Estimator fault</dt><dd id="fault">—</dd></div><div><dt>Reference ready</dt><dd id="reference">—</dd></div><div><dt>Gyro-only budget</dt><dd id="budget">—</dd></div><div><dt>Accepted sample</dt><dd id="sample-time">—</dd></div></dl>
+      </section>
+      <section class="panel" aria-labelledby="operation-heading">
+        <div class="section-head"><h2 id="operation-heading">Operation & source</h2><span id="operation" class="pill" data-tone="muted">Unknown</span></div>
+        <p id="operation-provenance" class="notice">No observation</p>
+        <dl><div><dt>Stop reason</dt><dd id="stop">—</dd></div><div><dt>End reason</dt><dd id="end">—</dd></div><div><dt>Source time</dt><dd id="source-time">—</dd></div><div><dt>Stream epoch</dt><dd id="epoch">—</dd></div><div><dt>Sequence</dt><dd id="sequence">—</dd></div></dl>
+        <h3>Optional observations</h3>
+        <dl>
+            <div><dt>Raw IMU</dt><dd id="raw">Unavailable</dd></div>
+            <div><dt>Acceleration</dt><dd id="raw-accel">Unavailable</dd></div>
+            <div><dt>Gyroscope</dt><dd id="raw-gyro">Unavailable</dd></div>
+            <div><dt>IMU sample</dt><dd id="raw-time">—</dd></div>
+            <div><dt>Wheel counters</dt><dd id="wheels">Unavailable</dd></div>
+            <div><dt>Wheel sample</dt><dd id="wheels-time">—</dd></div>
+        </dl>
+        <p id="error" class="error" hidden></p>
+      </section>
+    </div></details>
+    <footer><span>Read-only · State v1 · Local connection</span><span>STEP counts are not measured rotation · No position or heading estimate</span></footer>
+  </main>
+</body>
+</html>

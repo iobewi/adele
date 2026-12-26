@@ -104,6 +104,24 @@ struct Pending {
     gyro_origin_us: Option<u64>,
 }
 
+/// Read-only observation taken from the production boundary. No plant state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommittedObservation {
+    pub time_ns: u64,
+    pub attitude: attitude_estimator::AttitudeSnapshot,
+    pub acquisition: Option<InertialSample>,
+    pub armed: bool,
+    pub fault: Option<Fault>,
+    pub ended: bool,
+}
+
+pub type Observer = Box<dyn FnMut(CommittedObservation) + Send>;
+
+struct ObservationCache {
+    state: CommittedObservation,
+    callback: Observer,
+}
+
 const QUEUE_LIMIT: usize = 4096;
 
 pub struct Adapter {
@@ -120,6 +138,7 @@ pub struct Adapter {
     transport: BTreeMap<(u64, u64), VelocityCommand>,
     last_applied: Option<u64>,
     last_acquisition: Option<u64>,
+    observer: Option<ObservationCache>,
 }
 
 fn add(a: u64, b: u64) -> Result<u64, Fault> {
@@ -166,6 +185,7 @@ impl Adapter {
             transport: BTreeMap::new(),
             last_applied: None,
             last_acquisition: None,
+            observer: None,
         })
     }
 
@@ -178,6 +198,56 @@ impl Adapter {
     /// Only returned after completion and transport; None is inhibited.
     pub const fn demand(&self) -> Option<VelocityCommand> {
         self.demand
+    }
+
+    /// Opt-in host observation. Install before initialization, at an idle
+    /// boundary. The callback must not feed state back into the simulator.
+    pub fn observe(&mut self, callback: Observer) -> Result<(), Fault> {
+        self.idle()?;
+        self.observer = Some(ObservationCache {
+            state: CommittedObservation {
+                time_ns: self.now_ns,
+                attitude: self.controller.snapshot(),
+                acquisition: None,
+                armed: self.controller.is_armed(),
+                fault: self.fault,
+                ended: false,
+            },
+            callback,
+        });
+        self.publish_observation(false);
+        Ok(())
+    }
+
+    /// The last committed projection remains available during virtual busy
+    /// periods and is not advanced by a suppressed callback.
+    pub fn committed_observation(&self) -> Option<CommittedObservation> {
+        self.observer.as_ref().map(|cache| cache.state)
+    }
+
+    fn commit_observation(&mut self) {
+        if let Some(cache) = &mut self.observer {
+            cache.state.attitude = self.controller.snapshot();
+            cache.state.armed = self.controller.is_armed();
+        }
+    }
+
+    fn observe_acquisition(&mut self, observation: Observation) {
+        if let Some(cache) = &mut self.observer {
+            cache.state.acquisition = Some(inertial_sample(observation));
+        }
+    }
+
+    pub(crate) fn publish_observation(&mut self, ended: bool) {
+        if let Some(cache) = &mut self.observer {
+            cache.state.time_ns = self.now_ns;
+            cache.state.fault = self.fault;
+            if self.fault.is_some() {
+                cache.state.armed = false;
+            }
+            cache.state.ended = ended;
+            (cache.callback)(cache.state);
+        }
     }
 
     fn idle(&self) -> Result<(), Fault> {
@@ -197,7 +267,10 @@ impl Adapter {
         assertion: ImmobilizationAssertion,
     ) -> Result<bool, Fault> {
         self.idle()?;
-        Ok(self.controller.begin_initialization(assertion))
+        let result = self.controller.begin_initialization(assertion);
+        self.commit_observation();
+        self.publish_observation(false);
+        Ok(result)
     }
 
     pub fn initialize_sample(
@@ -214,9 +287,12 @@ impl Adapter {
             assertion,
             self.now_ns / 1000,
         );
+        self.observe_acquisition(observation);
+        self.commit_observation();
         if let Err(fault) = result {
             self.latch(Fault::Production(fault), &mut Vec::new());
         }
+        self.publish_observation(false);
         result.map_err(Fault::Production)
     }
 
@@ -225,6 +301,7 @@ impl Adapter {
         let already = self.controller.is_armed();
         if let Err(error) = self.controller.arm(self.now_ns / 1000, authorization) {
             if self.controller.fault().is_some() {
+                self.commit_observation();
                 self.latch(Fault::Production(error), &mut Vec::new());
             }
             return Err(Fault::Production(error));
@@ -236,6 +313,8 @@ impl Adapter {
                 .sample_time
                 .map(|t| t.us());
         }
+        self.commit_observation();
+        self.publish_observation(false);
         Ok(())
     }
 
@@ -346,6 +425,7 @@ impl Adapter {
                 let _ = self.controller.watchdog(self.now_ns / 1000);
                 self.controller.disarm();
             }
+            self.publish_observation(false);
         }
     }
 
@@ -421,6 +501,7 @@ impl Adapter {
             events.push(Event::Suppressed(pending.acquisition_ns));
             return Ok(());
         }
+        self.commit_observation();
         events.push(Event::Completed(pending.result));
         match pending.result {
             Err(fault) => self.latch(Fault::Production(fault), events),
@@ -441,6 +522,7 @@ impl Adapter {
             }
             Ok(_) => {}
         }
+        self.publish_observation(false);
         Ok(())
     }
 
@@ -493,6 +575,7 @@ impl Adapter {
             .is_some_and(|(key, _)| key.0 == at)
         {
             let (_, ticket) = self.delivery.pop_first().expect("checked nonempty");
+            self.observe_acquisition(ticket.observation);
             events.push(Event::Delivered(ticket.observation.acquisition_ns));
             if self.fault.is_some() {
                 events.push(Event::Suppressed(ticket.observation.acquisition_ns));
@@ -530,6 +613,7 @@ impl Adapter {
                 events.push(Event::Applied(command));
             }
         }
+        self.publish_observation(false);
         Ok(events)
     }
 
@@ -545,6 +629,10 @@ impl Adapter {
         self.gyro_origin_us = None;
         self.transport.clear();
         self.last_applied = None;
+        if self.fault.is_none() {
+            self.commit_observation();
+        }
+        self.publish_observation(false);
         Ok(())
     }
 
@@ -564,6 +652,8 @@ impl Adapter {
         self.transport.clear();
         self.last_applied = None;
         self.last_acquisition = None;
+        // A reset requires a new telemetry epoch and observer.
+        self.observer = None;
         Ok(())
     }
 }

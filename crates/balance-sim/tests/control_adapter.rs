@@ -656,3 +656,68 @@ fn r2_m18_disarm_and_reset_cancel_transport() {
         assert_eq!(a.fault(), None);
     }
 }
+
+#[test]
+fn gui02_committed_cache_survives_equal_time_entry_and_suppression() {
+    let (mut a, index) = ready(416, 7000);
+    a.observe(Box::new(|_| {})).unwrap();
+    let (first, _) = schedule(416).at(index).unwrap();
+    let (second, _) = schedule(416).at(index + 1).unwrap();
+    let latency = Latency {
+        delivery_ns: second - first - 109_000,
+        projection_ns: 80_000,
+        completion_ns: 109_000,
+        transport_ns: 0,
+    };
+    advance(&mut a, first);
+    a.acquire(observation(first), latency, false).unwrap();
+    advance(&mut a, second - 109_000);
+    assert!(a.snapshot().is_none());
+    let next = Latency {
+        delivery_ns: 0,
+        ..latency
+    };
+    let events = a
+        .advance_boundary(second, Some((observation(second), next, false)))
+        .unwrap();
+    assert!(events.iter().any(|e| matches!(e, Event::Completed(_))));
+    assert!(events.contains(&Event::Entry(second)));
+    assert!(a.snapshot().is_none());
+    let committed = a.committed_observation().unwrap().attitude;
+    assert_eq!(committed.sample_time.unwrap().us(), first / 1000);
+    a.inhibit_at(second + 50_000).unwrap();
+    advance(&mut a, second + 109_000);
+    let stopped = a.committed_observation().unwrap();
+    assert_eq!(stopped.attitude, committed);
+    assert_eq!(stopped.fault, Some(Fault::ExternalInhibit));
+    assert!(!stopped.armed);
+}
+
+#[test]
+fn gui02_late_delivery_commits_actual_fault_and_raw_timestamp() {
+    let (mut a, index) = ready(416, 7000);
+    a.observe(Box::new(|_| {})).unwrap();
+    let (first, _) = schedule(416).at(index).unwrap();
+    let (second, _) = schedule(416).at(index + 1).unwrap();
+    advance(&mut a, first);
+    let delayed = Latency {
+        delivery_ns: second - first + 1_000_000,
+        ..Latency::default()
+    };
+    a.acquire(observation(first), delayed, false).unwrap();
+    advance(&mut a, second);
+    a.acquire(observation(second), Latency::default(), false)
+        .unwrap();
+    advance(&mut a, second + 1_109_000);
+    let committed = a.committed_observation().unwrap();
+    assert_eq!(
+        committed.attitude.fault,
+        Some(attitude_estimator::EstimatorFault::ClockRegression)
+    );
+    assert_eq!(committed.attitude.sample_time.unwrap().us(), second / 1000);
+    assert_eq!(
+        committed.acquisition.unwrap().sample_time.us(),
+        first / 1000
+    );
+    assert!(matches!(committed.fault, Some(Fault::Production(_))));
+}
