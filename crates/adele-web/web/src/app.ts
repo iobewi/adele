@@ -2,6 +2,7 @@ import { Receiver, type View } from "./receiver";
 import { decodeClock } from "./state";
 import { describeObservations } from "./observations";
 import { shouldReconnect } from "./reconnect";
+import { initAttitude, updateAttitude, renderAttitude } from "./attitude-view";
 import { initDashboard, updateDashboard } from "./dashboard";
 
 const receiver = new Receiver();
@@ -87,6 +88,7 @@ function paint() {
     byId("error").hidden = view.error === null;
     set("error", view.error ?? "");
     updateReconnect(view);
+    updateAttitude(view);
     updateDashboard(view);
 }
 
@@ -180,7 +182,8 @@ document.addEventListener("visibilitychange", () => {
     if (!document.hidden) connect();
     paint();
 });
-function render() { paint(); requestAnimationFrame(render); }
+function render() { paint(); renderAttitude(); requestAnimationFrame(render); }
 initDashboard();
+void initAttitude();
 connect();
 requestAnimationFrame(render);

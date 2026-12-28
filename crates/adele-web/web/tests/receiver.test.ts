@@ -1,3 +1,5 @@
+import { Quaternion, Vector3 } from "three";
+import { tiltRotation, TiltDisplay } from "../src/tilt";
 import { PlotHistory, MAX_POINTS, HISTORY_US } from "../src/history";
 import { describeObservations } from "../src/observations";
 import { shouldReconnect } from "../src/reconnect";
@@ -463,4 +465,49 @@ test("chart retention is bounded by both time and count; delayed samples are not
     history.record({ ...v, status: "transport_delayed", live: false, delayMs: 125 });
     assert.equal(history.series.pitch.points.length, 0);
     assert.deepEqual(history.series.delay.points.at(-1)!.values, [125]);
+});
+
+test("3D tilt maps Q30 body up to scene up with exact antipodal gauge", () => {
+    const Q = 2 ** 30;
+    for (const dir of [[0,0,1], [0,0,-1], [1,0,0], [-1,0,0], [0,1,0], [0,-1,0],
+        [1/Q,0,-1], [-1/Q,0,-1], [0,1/Q,-1], [0,-1/Q,-1], [0.3,-0.4,0.5]]) {
+        const norm = Math.hypot(...dir);
+        const up = dir.map(v => Math.round(v / norm * Q));
+        const q = tiltRotation(up)!;
+        assert(q);
+        assert(Math.abs(Math.hypot(...q) - 1) < 1e-14);
+        // Independent quaternion action using cross products.
+        const [x,y,z] = up.map(v => v / Math.hypot(...up));
+        const rotated = new Vector3(x,z,-y).applyQuaternion(new Quaternion(...q));
+        assert(rotated.distanceTo(new Vector3(0,1,0)) < 1e-14);
+        assert.equal(q[1], 0);
+    }
+    assert.deepEqual(tiltRotation([0,0,-Q]), [1,0,0,0]);
+    assert.deepEqual(tiltRotation([0,0,Q]), [0,0,0,1]);
+    for (const pitch of [-179,-90,-30,30,90,179]) {
+        const angle = pitch * Math.PI / 180;
+        const q = tiltRotation([Math.round(-Q*Math.sin(angle)),0,Math.round(Q*Math.cos(angle))])!;
+        assert(Math.abs(q[2] + Math.sin(angle/2)) < 1e-9);
+        assert(Math.abs(q[3] - Math.cos(angle/2)) < 1e-9);
+    }
+    for (const invalid of [[0,0,0],[0,0,1], [NaN,0,Q], [Infinity,0,Q], [0,Q*2,0]])
+        assert.equal(tiltRotation(invalid), null);
+});
+
+test("3D pose follows only live receiver observations, freezes on fault, clears on new stream", () => {
+    const r = fresh(), f = live(r), state = new TiltDisplay();
+    const view = r.view(1);
+    state.update(view);
+    assert.equal(state.live, true); assert(state.pose);
+    const previous = state.pose;
+    state.update({ ...view, live: false, status: "inhibited", frame: {
+        ...view.frame!, attitude: { ...view.frame!.attitude, sample_time_us: f.time_us, up_q30: [0, 0, -(2**30)] },
+    } });
+    assert.equal(state.pose, previous); assert.equal(state.live, false);
+    state.update({ ...view, live: false, frame: { ...view.frame!, stream_id: "new" } });
+    assert.equal(state.pose, null);
+    state.update({ ...view, live: false, frame: null });
+    assert.equal(state.pose, null);
+    state.update(view);
+    assert(state.pose); assert(state.live);
 });

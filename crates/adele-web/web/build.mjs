@@ -14,8 +14,9 @@ execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", "--noEmit"], 
 const ajvLicense = await readFile("node_modules/ajv/LICENSE", "utf8");
 const browser = await build({
     entryPoints: ["src/app.ts"], bundle: true, minify: true,
+    supported: { "template-literal": false },
     platform: "browser", target: "es2022", legalComments: "inline", write: false,
-    banner: { js: "/* Ajv bundled runtime license:\n" + ajvLicense + "*/" },
+    banner: { js: "/* Ajv bundled runtime license:\n" + ajvLicense + "*/\n/* Three.js bundled runtime license:\n" + await readFile("node_modules/three/LICENSE", "utf8") + "*/" },
 });
 const output = browser.outputFiles[0].contents;
 if (args.has("--check")) {

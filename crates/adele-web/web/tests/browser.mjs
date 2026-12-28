@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 
 const executable = process.env.ADELE_WEB_BIN ?? "../../../target/debug/adele-web";
-const launchOptions = { headless: true };
+const launchOptions = { headless: true, args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] };
 if (process.env.CHROMIUM_PATH) launchOptions.executablePath = process.env.CHROMIUM_PATH;
 const browser = await chromium.launch(launchOptions);
 const example = JSON.parse((await readFile("../../../docs/gui-design.md", "utf8")).split("```json\n")[1].split("```")[0]);
@@ -55,7 +55,7 @@ try {
     const seq = Number(await page.locator("#sequence").textContent());
     await page.waitForFunction(n => Number(document.getElementById("sequence")?.textContent) > n + 10, seq);
     await page.waitForFunction(() => document.getElementById("plot-state-pitch")?.textContent?.startsWith("Last recorded"));
-    assert.equal(await page.locator("#schematic-status").textContent(), "Live pitch · schematic");
+    await page.waitForFunction(() => document.getElementById("attitude-model-status")?.textContent === "Live tilt", null, { timeout: 15000 });
     await page.locator("#plot-window").selectOption("5");
     await page.locator("#freeze-plots").click();
     assert.equal(await page.locator("#freeze-plots").getAttribute("aria-pressed"), "true");
@@ -122,6 +122,18 @@ try {
         input.sequence++; input.time_us += 100; emit();
     }
     assert.equal(await reopened.locator("#epoch").textContent(), initialEpoch);
+    // A lateral or inverted real-source attitude is drawable, not hidden
+    // by the old planar schematic restriction.
+    const Q = 2 ** 30;
+    for (const [up, upright] of [[[0, Q, 0], true], [[0, 0, -Q], false]]) {
+        input.sequence++; input.time_us += 100;
+        Object.assign(input.attitude, { sample_time_us: input.time_us,
+            up_q30: up, upright_hemisphere: upright, pitch_mdeg: 0, pitch_rate_mdeg_s: 0 });
+        emit();
+        await reopened.waitForFunction(t => document.getElementById("attitude-model-time")?.textContent ===
+            "Source sample: " + (t / 1e6).toFixed(6) + " s", input.time_us);
+        assert.equal(await reopened.locator("#attitude-model-status").textContent(), "Live tilt");
+    }
     // Silence genuinely lasting beyond the retry interval creates a new
     // stream, and the cached running observation cannot become live.
     await status(reopened, "TRANSPORT STALE");
@@ -138,6 +150,7 @@ try {
     input.operation = { state: "inhibited", stop_reason: "watchdog" };
     emit();
     await status(reopened, "INHIBITED");
+    assert.equal(await reopened.locator("#attitude-model-status").textContent(), "Historical tilt");
     await sleep(700);
     assert.equal(await reopened.locator("#status").textContent(), "INHIBITED");
     assert.equal(await reopened.locator("#stop").textContent(), "watchdog");

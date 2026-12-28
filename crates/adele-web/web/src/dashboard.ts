@@ -21,6 +21,8 @@ let frozen: Snapshot | null = null;
 let windowSeconds = 10;
 let lastDraw = -Infinity;
 let lastView: View | null = null;
+let chartFramePending = false;
+const visibleCharts = new Set<PlotName>(plotNames);
 
 function draw(name: PlotName, points: PlotPoint[], now: number) {
     const canvas = canvases[name], rect = canvas.getBoundingClientRect();
@@ -34,9 +36,18 @@ function draw(name: PlotName, points: PlotPoint[], now: number) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     const spec = titles[name], start = now - windowSeconds * 1e6;
-    const visible = points.filter(p => p.time >= start && p.time <= now);
-    const vals = visible.flatMap(p => p.values.filter((v): v is number => v !== null && Number.isFinite(v)));
-    let low = Math.min(0, ...vals), high = Math.max(0, ...vals, spec.guide ?? 0);
+    // Avoid allocating filtered point/value arrays on each chart refresh.
+    let first = 0;
+    while (first < points.length && points[first].time < start) first++;
+    let lastIndex = first;
+    let low = 0, high = spec.guide ?? 0, hasValues = false;
+    while (lastIndex < points.length && points[lastIndex].time <= now) {
+        for (const v of points[lastIndex++].values) {
+            if (v !== null && Number.isFinite(v)) {
+                low = Math.min(low, v); high = Math.max(high, v); hasValues = true;
+            }
+        }
+    }
     if (spec.bounds) [low, high] = spec.bounds;
     else {
         const pad = Math.max((high - low) * 0.1, (spec.minSpan - (high - low)) / 2, 0.000001);
@@ -67,7 +78,8 @@ function draw(name: PlotName, points: PlotPoint[], now: number) {
         ctx.strokeStyle = colors[j]; ctx.fillStyle = colors[j]; ctx.lineWidth = 1.5;
         let pen = false;
         ctx.beginPath();
-        for (const p of visible) {
+        for (let i = first; i < lastIndex; i++) {
+            const p = points[i];
             const v = p.values[j];
             if (p.gap || v === null || !Number.isFinite(v)) pen = false;
             if (v === null || !Number.isFinite(v)) continue;
@@ -78,12 +90,12 @@ function draw(name: PlotName, points: PlotPoint[], now: number) {
         ctx.stroke();
     }
     ctx.restore();
-    if (!vals.length) {
+    if (!hasValues) {
         ctx.fillStyle = "#9cabb8"; ctx.textAlign = "center";
         ctx.fillText("No usable samples in this window", (left+right)/2, (top+bottom)/2);
     }
     const status = el("plot-state-" + name);
-    const last = visible.at(-1);
+    const last = lastIndex > first ? points[lastIndex - 1] : undefined;
     const v = lastView, f = v?.frame;
     const context = v !== null && currentObservationContext(v);
     const raw = f?.acquisition;
@@ -99,7 +111,7 @@ function draw(name: PlotName, points: PlotPoint[], now: number) {
         else current = context && last.time === f.time_us;
     }
     const label = frozen ? "Frozen" : current ? "Current at capture" : "Historical";
-    status.textContent = last && vals.length
+    status.textContent = last && hasValues
         ? "Last recorded · " + label + " · " + last.values.map((v,i) => spec.labels[i] + " " + (v === null ? "—" : Number(v.toPrecision(4)) + " " + spec.unit)).join("  ·  ")
         : "No samples";
 }
@@ -107,7 +119,7 @@ function draw(name: PlotName, points: PlotPoint[], now: number) {
 function render() {
     const source = frozen ?? { now: history.now,
         series: Object.fromEntries(plotNames.map(n => [n, history.series[n].points])) as Snapshot["series"] };
-    for (const name of plotNames) draw(name, source.series[name], source.now);
+    for (const name of visibleCharts) draw(name, source.series[name], source.now);
 }
 
 function setFreeze(value: boolean) {
@@ -122,27 +134,30 @@ export function updateDashboard(view: View) {
     history.record(view);
     if (frozen && history.epoch !== previousEpoch) setFreeze(false);
     lastView = view;
-    const attitude = view.frame?.attitude;
-    const pitch = attitude?.pitch_mdeg;
-    // This side view depicts only near-planar upright attitude. It is not
-    // the full 3D tilt transform required for GUI-05.
-    const planar = pitch != null && attitude?.upright_hemisphere === true
-        && attitude.up_q30 !== null && Math.abs(attitude.up_q30[1]) <= 2 ** 30 * Math.sin(Math.PI / 180);
-    const body = el("robot-body");
-    body.setAttribute("transform", planar ? "rotate(" + pitch / 1000 + " 160 148)" : "rotate(0 160 148)");
-    body.style.visibility = planar ? "visible" : "hidden";
-    body.style.opacity = view.live ? "1" : "0.35";
-    el("schematic-status").textContent = pitch == null ? "Unavailable" : !planar ? "Non-planar / inverted"
-        : view.live ? "Live pitch · schematic" : "Historical pitch · schematic";
     const context = currentObservationContext(view);
     el("plot-provenance").textContent = frozen ? "Frozen chart snapshot · historical data"
         : context ? "Source time · recorded observations (gaps are not interpolated)"
             : "Historical chart data · waiting for usable telemetry";
     const now = performance.now();
-    if (!frozen && now - lastDraw >= 40) { lastDraw = now; render(); }
+    if (!frozen && !chartFramePending && now - lastDraw >= 100) {
+        chartFramePending = true;
+        requestAnimationFrame(() => {
+            chartFramePending = false;
+            lastDraw = performance.now();
+            if (!frozen) render();
+        });
+    }
 }
 
 export function initDashboard() {
+    const observer = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+            const name = entry.target.id.slice("chart-".length) as PlotName;
+            if (entry.isIntersecting) visibleCharts.add(name); else visibleCharts.delete(name);
+        }
+        render(); // refresh newly visible charts, including frozen ones
+    });
+    for (const name of plotNames) observer.observe(canvases[name]);
     const select = el("plot-window") as HTMLSelectElement;
     select.addEventListener("change", () => { windowSeconds = Number(select.value); render(); });
     el("freeze-plots").addEventListener("click", () => { setFreeze(!frozen); if (lastView) updateDashboard(lastView); });
