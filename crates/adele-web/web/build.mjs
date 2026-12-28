@@ -25,6 +25,20 @@ if (args.has("--check")) {
 } else if (!args.has("--test")) {
     await writeFile("public/app.js", output);
 }
+const threeLicense = await readFile("node_modules/three/LICENSE", "utf8");
+const cad = await build({
+    entryPoints: ["src/model.ts"], bundle: true, minify: true,
+    platform: "browser", target: "es2022", legalComments: "inline", write: false,
+    banner: { js: "/* Three.js bundled runtime license:\n" + threeLicense + "*/" },
+});
+const modelOutput = cad.outputFiles[0].contents;
+if (args.has("--check")) {
+    if (!Buffer.from(modelOutput).equals(await readFile("public/model.js"))) {
+        throw new Error("Committed CAD preview bundle differs; run npm run build");
+    }
+} else if (!args.has("--test")) {
+    await writeFile("public/model.js", modelOutput);
+}
 if (args.has("--test")) {
     await build({
         entryPoints: ["tests/receiver.test.ts"], bundle: true, platform: "node",

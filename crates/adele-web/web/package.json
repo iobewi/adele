@@ -7,13 +7,18 @@
     "build": "node build.mjs",
     "test": "node build.mjs --test",
     "check": "node build.mjs --check",
-    "test:browser": "node tests/browser.mjs"
+    "test:browser": "node tests/browser.mjs",
+    "test:model": "node tests/model-browser.mjs"
   },
   "devDependencies": {
     "@types/node": "24.10.1",
+    "@types/three": "0.183.1",
     "ajv": "8.20.0",
     "esbuild": "0.28.2",
     "playwright": "1.62.1",
     "typescript": "6.0.3"
+  },
+  "dependencies": {
+    "three": "0.183.2"
   }
 }

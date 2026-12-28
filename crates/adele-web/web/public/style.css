@@ -80,3 +80,18 @@ button[aria-pressed="true"] { border-color: var(--warn); color: var(--warn); }
   .dashboard, .chart-grid { grid-template-columns: 1fr; }
   .plot-toolbar { align-items: start; flex-direction: column; }
 }
+
+.model-link { display: inline-flex; color: var(--accent); text-decoration: none; border: 1px solid #477664; border-radius: 8px; padding: 9px 12px; font-size: 13px; white-space: nowrap; }
+.model-link:hover { background: #243d35; }
+.model-main { max-width: 1150px; }
+#model-status { color: var(--muted); font-size: 12px; text-align: right; }
+#model-status[data-state="ready"] { color: var(--accent); }
+#model-status[data-state="error"] { color: var(--danger); }
+#model-viewport { margin-top: 16px; height: clamp(300px, 58vh, 590px); background: #141d26; border-radius: 8px; overflow: hidden; }
+#model-canvas { display: block; width: 100%; height: 100%; }
+#model-canvas[hidden] { display: none; }
+.model-tools { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 15px; }
+.model-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
+.model-buttons label { display: flex; gap: 5px; align-items: center; padding: 8px 4px; }
+.model-buttons button:disabled { opacity: .5; cursor: default; }
+.model-dimensions { margin-top: 16px; }

@@ -167,6 +167,9 @@ pub fn router(hub: Hub, port: u16) -> Router {
         .route("/", get(index))
         .route("/assets/app.js", get(script))
         .route("/assets/style.css", get(style))
+        .route("/model", get(model))
+        .route("/assets/model.js", get(model_script))
+        .route("/assets/adele.glb", get(model_glb))
         .route("/api/v1/clock", get(clock))
         .route("/api/v1/state", get(upgrade))
         .with_state(server)
@@ -238,6 +241,36 @@ async fn style(State(s): State<Server>, headers: HeaderMap) -> Response {
         "text/css; charset=utf-8",
         include_str!("../web/public/style.css"),
     )
+}
+
+async fn model(State(s): State<Server>, headers: HeaderMap) -> Response {
+    asset(
+        &s,
+        &headers,
+        "text/html; charset=utf-8",
+        include_str!("../web/public/model.html"),
+    )
+}
+
+async fn model_script(State(s): State<Server>, headers: HeaderMap) -> Response {
+    asset(
+        &s,
+        &headers,
+        "text/javascript; charset=utf-8",
+        include_str!("../web/public/model.js"),
+    )
+}
+
+async fn model_glb(State(s): State<Server>, headers: HeaderMap) -> Response {
+    if !exactly(&headers, header::HOST, &s.host) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    ([
+        (header::CONTENT_TYPE, "model/gltf-binary"),
+        (header::CACHE_CONTROL, "no-store"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"),
+    ], include_bytes!("../web/public/models/adele.glb").as_slice()).into_response()
 }
 
 async fn clock(State(s): State<Server>, headers: HeaderMap) -> Response {

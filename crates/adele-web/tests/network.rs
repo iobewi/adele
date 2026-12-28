@@ -443,6 +443,51 @@ async fn timed_transport_keeps_original_publication_stamp_and_legacy_state() {
 }
 
 #[tokio::test]
+async fn cad_assets_are_read_only_same_host_and_binary_exact() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        adele_web::transport::serve(listener, Hub::default(), port)
+            .await
+            .unwrap()
+    });
+    let host = format!("127.0.0.1:{port}");
+    for path in ["/model", "/assets/model.js", "/assets/adele.glb"] {
+        assert!(get_local(port, path, "localhost")
+            .await
+            .starts_with("HTTP/1.1 403"));
+    }
+    assert!(get_local(port, "/model", &host)
+        .await
+        .contains("CAD inspection"));
+    let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    socket
+        .write_all(
+            format!("GET /assets/adele.glb HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), socket.read_to_end(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    let split = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let headers = std::str::from_utf8(&bytes[..split])
+        .unwrap()
+        .to_ascii_lowercase();
+    assert!(headers.starts_with("http/1.1 200"));
+    assert!(headers.contains("content-type: model/gltf-binary"));
+    assert!(headers.contains("x-content-type-options: nosniff"));
+    assert!(headers.contains("cache-control: no-store"));
+    assert_eq!(
+        &bytes[split + 4..],
+        include_bytes!("../web/public/models/adele.glb")
+    );
+}
+
+#[tokio::test]
 async fn timed_terminal_heartbeat_advances_host_stamp_only() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();

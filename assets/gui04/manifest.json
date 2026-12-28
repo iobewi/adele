@@ -1,0 +1,47 @@
+{
+  "axle_cad_mm": [
+    0,
+    0,
+    -30.0
+  ],
+  "cad_bounds_mm": [
+    [
+      -118.5,
+      -44.99934005737305,
+      -74.99594116210938
+    ],
+    [
+      118.5,
+      44.99934005737305,
+      79.40010070800781
+    ]
+  ],
+  "cad_to_scene": "(y, z+30, x)/1000",
+  "connected_components": 78,
+  "forward_cad_axis": "+Y",
+  "geometry_source": "maintainer-provided tessellated STL; no retessellation",
+  "glb_bytes": 1785100,
+  "glb_sha256": "3615225161b1548dd27ab114daa569ead57045be57a586657bbce7160a4464e4",
+  "mesh_triangles": 134244,
+  "source": "adele.stl",
+  "source_bytes": 6712284,
+  "source_sha256": "44f15aefd1ab8d5fc5dfbca63765c3542269fb746473add751c5d4f18c39b362",
+  "source_units": "mm",
+  "triangles_per_node": {
+    "body": 102460,
+    "wheel_left": 15892,
+    "wheel_right": 15892
+  },
+  "wheel_axle_cad_mm": {
+    "wheel_left": [
+      -109.75,
+      0,
+      -30.0
+    ],
+    "wheel_right": [
+      109.75,
+      0,
+      -30.0
+    ]
+  }
+}
