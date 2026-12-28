@@ -38,6 +38,12 @@ millimetres-to-metres conversion. Do not apply a second CAD/body mounting
 transform at loading. GLB scene uses metres; scene +Z is right. The wheel
 rim supports axle centre CAD y=0, z=−30 mm and radius 45 mm. Wheel midplane
 positions CAD x=−109.75 / +109.75 mm map to scene z=−0.10975 / +0.10975 m.
+Their 219.5 mm spacing refers to the full wheel meshes, including hubs,
+and is **not the ground track**. The CAD outer tread bands (radial distance
+from the axle greater than 44.9 mm) occupy x=−117…−110 and +110…+117 mm.
+Their midplanes are at x=±113.5 mm, giving a nominal CAD tread spacing of
+227.0 mm. This is not a measured installed track: the SIM-00 radius/track
+remain 50/250 mm and neither CAD spacing is used for odometry or control.
 
 | Root scene node | Triangles | Origin in scene |
 | --- | ---: | --- |
@@ -109,3 +115,24 @@ POC O-2/O-3/O-4/O-5 remain for the visual dashboard revision. Historical
 GUI-02 and SIM-00 observations remain open. No modification of simulation,
 embedded crates, telemetry semantics, gains, or frozen contracts.
 GUI-05, GUI-06 and later milestones have not been started.
+
+## GUI-04-R1 — minor observations
+
+- O-1: distinguish full mesh pivot spacing from the nominal CAD tread
+  spacing; no change to GLB, pivots or physical parameters.
+- O-2: check numerical linear RGB factors and alpha against the STL
+  facet attributes/header, in addition to triangle material identity.
+- O-3: run conversion byte check and ordinary Python geometry regressions
+  in the existing CI host job. No independent qualification, mutation
+  or browser campaign is added to CI.
+- O-4: count triangles of the loaded mesh geometry (indexed and
+  non-indexed) and show the actual count; do not hardcode the count.
+- O-5: on WebGL context loss, show an explicit unavailable state and
+  disable inspection controls. On successful restoration, rebuild
+  renderer resources through Three.js and redraw immediately with the
+  last camera and node visibility, before marking the model ready.
+  An unsuccessful restoration remains explicitly unavailable; a loss
+  during loading cannot publish a false ready state.
+
+The source STL, GLB and manifest remain byte-for-byte identical to GUI-04.
+The static inspection page is still not an attitude renderer.

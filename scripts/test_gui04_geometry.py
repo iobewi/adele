@@ -25,6 +25,46 @@ def parse_glb(raw):
 
 
 class Geometry(unittest.TestCase):
+    def test_numeric_palette_and_tread_track(self):
+        stl = gzip.decompress((ROOT/"assets/gui04/adele.stl.gz").read_bytes())
+        doc, _ = parse_glb(ASSET.read_bytes())
+        facets = list(struct.iter_unpack("<12fH", stl[84:]))
+        flags = {facet[-1] for facet in facets}
+        materials = doc["materials"]
+        self.assertEqual(len(materials), len(flags))
+        self.assertEqual({m["name"] for m in materials}, {f"STL_{flag:04x}" for flag in flags})
+        # The Magics format stores RGB in the low, middle and high 5-bit
+        # fields; bit 15 requests the header's object colour.  GLB factors
+        # use linear RGB, not the original encoded sRGB levels.
+        color_offset = stl[:80].index(b"COLOR=") + len(b"COLOR=")
+        object_rgb = tuple(c / 255 for c in stl[color_offset:color_offset+3])
+        for material in materials:
+            flag = int(material["name"][4:], 16)
+            rgb = object_rgb if flag & 32768 else (
+                (flag % 32)/31, ((flag//32) % 32)/31, ((flag//1024) % 32)/31)
+            expected = tuple(c/12.92 if c <= .04045 else math.pow((c+.055)/1.055, 2.4) for c in rgb)
+            factor = material["pbrMetallicRoughness"]["baseColorFactor"]
+            self.assertEqual(len(factor), 4)
+            self.assertIn(type(factor[3]), (float, int))
+            self.assertEqual(factor[3], 1)
+            for actual, want in zip(factor[:3], expected):
+                self.assertIn(type(actual), (float, int))
+                self.assertTrue(math.isfinite(actual) and 0 <= actual <= 1)
+                self.assertAlmostEqual(actual, want, delta=1e-12)
+
+        # The outside rim (radius 45 mm) defines the CAD tread, not the
+        # midpoint of the full wheel mesh including its hub.
+        tread = {-1: [], 1: []}
+        for facet in facets:
+            for i in (3, 6, 9):
+                x, y, z = facet[i:i+3]
+                if abs(x) > 100 and math.hypot(y, z+30) > 44.9:
+                    tread[1 if x > 0 else -1].append(x)
+        self.assertEqual((min(tread[-1]), max(tread[-1])), (-117, -110))
+        self.assertEqual((min(tread[1]), max(tread[1])), (110, 117))
+        centers = [(min(tread[sign])+max(tread[sign]))/2 for sign in (-1, 1)]
+        self.assertEqual(centers[1]-centers[0], 227)
+
     def test_exact_triangle_coverage_and_pivots(self):
         raw = ASSET.read_bytes()
         manifest = json.loads((ROOT/"assets/gui04/manifest.json").read_text())

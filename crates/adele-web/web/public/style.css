@@ -87,6 +87,7 @@ button[aria-pressed="true"] { border-color: var(--warn); color: var(--warn); }
 #model-status { color: var(--muted); font-size: 12px; text-align: right; }
 #model-status[data-state="ready"] { color: var(--accent); }
 #model-status[data-state="error"] { color: var(--danger); }
+#model-status[data-state="lost"] { color: var(--warn); }
 #model-viewport { margin-top: 16px; height: clamp(300px, 58vh, 590px); background: #141d26; border-radius: 8px; overflow: hidden; }
 #model-canvas { display: block; width: 100%; height: 100%; }
 #model-canvas[hidden] { display: none; }
