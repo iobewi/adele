@@ -103,18 +103,44 @@ The prototype still accepts exactly coincident source samples; the
 asynchronous pair rule below is proposed for GUI-06b, not silently
 activated in v1.
 
-## Proposed v2 integration — R1 draft, approval required
+## Independent R1 result and deferred observations
+
+The independent requalification of `62311164e1f664e9945b0417c7d19df345bf0600`
+returned PASS for code: 366 Rust tests in debug and release, 24 TypeScript,
+10 Python, four green CI jobs. O-1 and O-2 are closed; O-3 is partly covered
+and nonblocking. The v2 proposal still required completion.
+
+Before connecting the preview in GUI-06b:
+
+- R1-O1: add targeted checks of y and heading reset, epoch changes
+  mid-segment, cumulative y, off-axis and endpoint-averaged gyro,
+  asymmetric pulses/revolution, left/right arc ordering, and wide
+  integer multiplication.
+- R1-O2: actual counter reset must always create a new epoch, including
+  small resets below the rate ceiling; test this at the producer.
+- R1-O3: floor-to-microsecond timestamps can reject a legitimate STEP
+  at the exact rate ceiling. Proposed GUI-06b correction: use
+  `ceil(rate * (dt_us + 1) / 1_000_000)` for the bound only, in wide
+  integer arithmetic; retain actual measured dt for motion and the
+  existing interval limits. The additional microsecond covers capture
+  timestamp quantization, not arbitrary scheduling jitter. Test the
+  ceiling and the first impossible count; the R1 executable is unchanged.
+
+O-4 (negative zero in readout) remains optional. No further executable
+qualification is implied by the document-only revision below.
+
+## Proposed v2 integration — complete review draft, approval required
 
 The frozen design requires a separately approved schema version for
-estimated motion. This is a proposal, **not an active protocol**. The
-summary supplied by the independent reviewer mentions nine requested
-amendments but details only three. This draft addresses those three
-and the known O-1/O-2/O-3 findings. The remaining six require the full
-review report before the proposal can be called complete.
+estimated motion. This is a proposal, **not an active protocol**. This
+document incorporates the full independent report's V-1 through V-11
+proposals. It is submitted for documentary review and Lionel's explicit
+approval; neither a schema nor production protocol has been activated.
 
 ### 1. Counter availability and configuration
 
-- First operational source: SIM-00's actual emitted STEP events, through
+- Proposed first operational source, subject to Lionel's explicit approval:
+  SIM-00's actual emitted STEP events, through
   an additive passive observation boundary; capture signed, cumulative
   counters for both sides on their shared source clock. Do not derive
   counts from requested/executed rate, rotor position, physical position,
@@ -128,10 +154,13 @@ review report before the proposal can be called complete.
 - The configured per-side maximum STEP emission rate must come from the
   pulse-generation configuration. It is an upper bound on the number
   of actual pulses, accounting for instantaneous spacing, not a rate
-  command. Proposed v2 adds per-side positive safe integer
-  `max_steps_per_s` to the motion configuration, alongside the paired
-  wheel geometry of v1. The producer owns this configuration, immutable
-  within an epoch. If missing, motion is unavailable. Reset, overflow,
+  command. For v2 the mandatory `motion.max_steps_per_s` field is
+  either null (configuration missing) or exactly an object with positive
+  safe-integer `left` and `right` rates in STEP/s. No default. The
+  v1 wheel block stays byte-for-byte identical in schema. The producer
+  owns the rate configuration, immutable within an epoch, including
+  transition between missing and known. If missing, motion is unavailable.
+  Reset, overflow,
   microstep/geometry or limit change forces a new epoch; numerical
   threshold checks alone cannot detect small counter resets.
 
@@ -139,9 +168,20 @@ review report before the proposal can be called complete.
 
 A separate v2 read-only stream would preserve v1 fields and semantics,
 change the version to 2, and add exactly one required `motion` object.
-Keep v1 unchanged and never send v2 to a v1 receiver. A closed schema,
-explicit versioned endpoints, compatibility and source/replay semantics
-must be implemented and independently reviewed before activation.
+Keep v1 unchanged and never send v2 to a v1 receiver. The v2 endpoint
+is `/api/v2/state`, requiring WebSocket subprotocol `adele-timed-v2`.
+A v2 client must request and verify that exact subprotocol; reject
+upgrades without it and never silently fall back to v1. The legacy
+`/api/v1/state` and `adele-timed-v1` behavior are unchanged. The v2
+timed envelope has exactly `transport_version: 2`, `clock_id`,
+`published_us`, and `state` (the complete v2 state); reuse the same
+host clock and read-only `/api/v1/clock` endpoint. Preserve the GUI-03
+timing, lexical, size (16 KiB state, 16 KiB + 512 bytes envelope),
+origin, read-only and reconnect rules, including the original cached
+publication stamp. Measure richer v2 frame throughput against the
+unchanged GUI-03 reference conditions. A closed schema and these
+transport rules must be implemented and independently reviewed before
+activation.
 
 A motion object is a self-contained snapshot of the latest committed
 estimator state, not an update to be integrated by the browser:
@@ -157,8 +197,8 @@ estimator state, not an update to be integrated by the browser:
   payload and never moves its timestamps. There is no wire
   `no_new_sample` status that would erase the latest result.
 
-Each new segment has an epoch-local monotonically increasing safe-integer
-`segment_id` allocated by the producer (not merely a timestamp, which can
+Each new segment has an epoch-local strictly increasing nonnegative
+safe-integer `segment_id` (first segment 0) allocated by the producer (not merely a timestamp, which can
 repeat on a reset). Overflow requires a new epoch. Each conditional
 snapshot includes its interval and segment identity, so a client
 joining late or missing updates can recover current coordinates without
@@ -193,46 +233,181 @@ times. Using nearby (rather than identical) times introduces additional
 approximation, which is not quantified by the present preview.
 No interpolation or extrapolation of missing samples is proposed.
 The maximum skew is a coherence gate, not a guarantee of accuracy.
-The numeric result remains conditional with unbounded uncertainty.
+The independent reviewer measured up to 0.02 mm position and 1.7 mm/s
+velocity differences at 1 ms skew in three SIM-00 trials (pitch rate
+up to 17 degrees/s). This is exploratory evidence, not a bound for
+other dynamics or real hardware. The numeric result remains conditional
+with unbounded uncertainty.
 Implementation, tests for skew boundaries and independent review are
 required in GUI-06b before use.
 
-### 4. Proposed payload
+### 4. Exact motion payload (V-5 to V-11)
 
-All numbers on the wire are canonical safe integers. Times below are
-source microseconds, not publication time; paired timestamps are
-carried separately.
+The v2 state differs from v1 only in version and the required
+`motion` object. All objects below are closed (no extra properties);
+all listed fields are required for their particular variant. No implicit
+nulls, omitted required fields, or numeric zero as a missing estimate.
 
-| Field | Meaning |
+| Variant (`status`) | Exact field set |
 | --- | --- |
-| segment_id | Monotonic segment identity within epoch |
-| origin_wheel_us, origin_attitude_us | First coherent pair in segment |
-| previous_wheel_us, previous_attitude_us | Previous pair |
-| sample_wheel_us, sample_attitude_us | Latest pair |
-| left_arc_um, right_arc_um | Interval arcs under rolling assumptions |
-| forward_um_s | Conditional mean forward speed |
-| wheel_yaw_mdeg_s, gyro_up_mdeg_s, yaw_disagreement_mdeg_s | Wheel-derived rate, projected gyro and difference |
-| x_um, y_um, relative_heading_mdeg | Local segment coordinates, arbitrary initial heading; heading unwrapped |
+| `unavailable` | status, reason, segment_id, max_steps_per_s |
+| `baseline` | status, segment_id, max_steps_per_s, origin_wheel_us, origin_attitude_us |
+| `conditional` | status, segment_id, max_steps_per_s, origin_wheel_us, origin_attitude_us, previous_wheel_us, previous_attitude_us, sample_wheel_us, sample_attitude_us, left_arc_um, right_arc_um, forward_um_s, wheel_yaw_mdeg_s, gyro_up_mdeg_s, x_um, y_um, relative_heading_mdeg, provenance, uncertainty |
+
+`segment_id` is null only for unavailable (no active segment), otherwise
+a nonnegative safe integer. `max_steps_per_s` is the configuration
+object defined in section 1 or null, and must be nonnull for baseline and
+conditional. An unavailable snapshot may retain the known configuration
+but no coordinates or sample times. Baseline has only the origin pair,
+which is also its current pair, and no inferred zero velocity. Both
+baseline and conditional require valid paired observations, an armed,
+running source and known configuration. Repeated snapshots of the same
+committed estimate retain exactly the same motion object until a new
+pair, invalidation, or segment change; no numerical updates from the
+browser.
+
+| Field | Type and meaning |
+| --- | --- |
+| status | Exact variant string above |
+| reason | Closed string enum below; unavailable only |
+| segment_id | Nonnegative safe integer or null as above |
+| max_steps_per_s | null or closed object: left/right positive safe integers, STEP/s |
+| origin_wheel_us, origin_attitude_us | Nonnegative safe integer source times, first coherent pair |
+| previous_wheel_us, previous_attitude_us | Nonnegative safe integer source times, previous pair |
+| sample_wheel_us, sample_attitude_us | Nonnegative safe integer source times, latest pair |
+| left_arc_um, right_arc_um | Signed safe integers, interval arcs under rolling assumptions |
+| forward_um_s | Signed safe integer, conditional mean longitudinal speed |
+| wheel_yaw_mdeg_s, gyro_up_mdeg_s | Signed safe integers, wheel-derived yaw rate and projected gyro |
+| x_um, y_um | Signed safe integers, displacement of the **midpoint of the wheel axle projected onto the local ground plane**, not COM or IMU |
+| relative_heading_mdeg | Signed safe integer, unwrapped relative heading |
 | provenance | Constant `conditional_step_attitude` |
 | uncertainty | Constant `unbounded` |
 
+Local coordinates start at the axle-midpoint projection at the segment's
+first coherent pair, x forward, y left, zero heading, positive turns left.
+Do not rotate/translate a rendered robot about the IMU or COM in place
+of this point; unequal configured wheel radii retain the planar
+approximation, not a new 3D contact model.
+
+#### Resolution and rounding
+
+The wire resolution is 1 micrometre, 1 micrometre/s, 1 millidegree or
+1 millidegree/s as applicable, and 1 microsecond for timestamps. This
+is representation resolution, **not measurement accuracy**. With the
+configured radius r and N external STEP/revolution, one count corresponds
+to 2*pi*r/N of arc. At 50 mm, 3,200 STEP/rev and 250 mm track, one
+additional STEP on one side in 16,667 us produces approximately 2.9 mm/s
+of forward-speed increment and 1.35 degrees/s of wheel yaw increment,
+even in perfectly rolling motion. The pitch correction and skew add
+their own effects. This floor depends on geometry, timing and side;
+the GUI must not infer slip or raise an alert from an isolated
+wheel/gyro disagreement. Report this quantization limitation in the
+motion diagnostic view.
+
+Convert each finite unrounded result independently to its defined unit
+and round to nearest integer, ties **away from zero**, for both signs.
+Reject nonfinite or rounded out-of-safe-integer-range results before
+integer conversion; no saturation, wrapping, negative zero or
+rounding feedback into the integrated state. Timestamp quantization
+remains the producer's actual floor-to-microsecond convention (not
+this numerical rounding rule). The rate ceiling quantization correction
+in R1-O3 applies only to STEP admission. Omit
+`yaw_disagreement_mdeg_s` from the wire: a viewer may display
+`wheel_yaw_mdeg_s - gyro_up_mdeg_s` from the two published rates
+using exact integer subtraction (or suppress if outside safe range).
+This derived display can differ by up to 1 mdeg/s from rounding the
+unrounded difference; diagnostic only, never feedback or fusion.
+
+#### Closed reasons and precedence
+
+Evaluate the following top-to-bottom at the producer for each accepted
+source event; first applicable reason wins. Invalidate the active
+segment upon an unavailable result. The next eligible pair starts a
+new baseline; never integrate across the interruption.
+
+| Priority | reason | Condition |
+| --- | --- | --- |
+| 1 | not_running | Paused or ended |
+| 2 | inhibited | Inhibited operation |
+| 3 | not_armed | Any other non-armed operation |
+| 4 | wheels_unavailable | Required wheel observation absent/unusable, including invalid ordering/future capture or geometry suspension |
+| 5 | attitude_unavailable | Required accepted calibrated attitude absent, invalid/unready or unusable |
+| 6 | configuration_missing | Required motion rate configuration absent |
+| 7 | skew_exceeded | Absolute pair skew greater than 1,000 us |
+| 8 | stale | Either pair sample older than 7,000 us |
+| 9 | non_planar | Inverted, pitch beyond 30 degrees, lateral up component beyond sin(1 degree), or unavailable planar projection |
+| 10 | changed_repeated_sample | Previously observed data changed at unchanged sample time |
+| 11 | gap | Either interval exceeds 100,000 us, or accepted pair chronology cannot advance without a discontinuity |
+| 12 | step_rate_exceeded | Either signed net increment exceeds its configured ceiling (see R1-O3) |
+| 13 | outside_domain | Turn exceeds 90 degrees per pair interval, or result cannot be represented safely |
+
+A genuinely repeated unchanged pair is not an error and does not
+recompute or refresh the result. If one unchanged member is still
+eligible but the other has advanced, wait for a new coherent pair
+without extending the previous result's freshness. Violations of
+conditions above invalidate instead of waiting. Track changed repeats
+even before pair commitment. A structurally or core-semantically
+rejected input frame is **never published** as an accepted v2 frame:
+`RejectedFrame` is internal, not in the wire reason enum. Apply the
+existing rejected-frame/data_error handling and do not bridge the
+interrupted segment. An accepted core with unusable optional data
+is published with the appropriate motion unavailability. Unknown reasons,
+extra fields, incompatible field combinations, noncanonical numbers,
+and unsafe integers are invalid. No automatic rearm.
+
 For each sensor timeline, origin <= previous < sample <= current
-source time. Validate skew at both endpoints, configuration and
-interval limits, consistency of segment and repeated snapshot,
-and semantic availability; reject nonfinite results or output beyond
-safe integer representation before serialization. No clamp, silent
-wrap or extrapolation as fresh. Without trustworthy simultaneous
-counter capture or a valid calibrated attitude, the claimed motion
-estimate is unavailable.
+source time. Validate skew at origin and both interval endpoints,
+segment identity, configuration, interval limits and consistency of
+repeated snapshots. At commitment every current-pair age is <= 7,000 us;
+later retained snapshots keep those times and become historical if
+either age exceeds the gate. The receiver separately enforces all
+GUI-03 freshness and progress gates. Validate numeric range and
+domain before serialization; no interpolation across gaps, no
+position extrapolation, no display-derived motion used for control.
+
+### 5. Recording and playback (GUI-07 boundary)
+
+A versioned recording stores the complete validated source state,
+including recorded v2 motion snapshots with their original pair
+timestamps and segment identity, plus the version/provenance
+in the recording manifest. An archive v1 stays v1; do not upgrade,
+fabricate a motion block or silently fall back. Playback uses the
+matching versioned endpoint/subprotocol. On v2 playback use the
+recorded estimates verbatim, not a recalculation from recorded STEP
+or attitude. Replay assigns a fresh stream epoch on source switch,
+seek/loop or recorded epoch change according to the existing replay
+contract; recorded segment ids remain local to the corresponding
+replay epoch. Preserve recorded source/pair times and motion numbers
+and generate new host publication stamps, not recorded host stamps.
+The normal replay source_kind, sequence and lifecycle wrapper still
+applies. Pause/end/EOF overrides must not assert live motion: publish
+unavailable/not_running with null segment_id and known recorded rate
+configuration; an observer may retain the prior estimate as dated
+historical only. This does not alter the archive. Resume restores
+recorded motion on actual recorded progress (no integration over the
+pause), preserving its recorded segment identity within that replay
+epoch. This is a replay presentation transition, not a new estimator
+segment. A receiver must cut plotted lines across unavailable states
+even if a recorded segment id later resumes. Do not construct a fresh
+estimate at a fabricated timestamp. Reconnect receives the current
+complete recorded snapshot subject to the normal progress gates.
+GUI-07 will implement and test the recording, lifecycle and playback
+details; this document does not start GUI-07.
+
+### 6. Review and implementation gates
 
 Any position visualization or relative yaw animation needs review
 of these semantics. Until then retain the qualified tilt-only 3D
-rendering. Same producer-side computation for real, simulated and
-replay observations; no physical simulation truth in the common
-channel. Real uncertainty remains unbounded: no absolute heading,
-measured speed, global pose or measured wheel rotation is implied.
-A small wheel/gyro disagreement is not a slip detector.
+rendering. Same producer-side computation for real and simulated
+observations; replay presents recorded observations and committed
+estimates. No physical simulation truth in the common channel. Real
+uncertainty remains unbounded: no absolute heading, measured speed,
+global pose or measured wheel rotation is implied. A small wheel/gyro
+disagreement is not a slip detector.
 
-No GUI-06b/GUI-07 work, hardware operation, gain change, new CI
-qualification campaign or merge is part of this candidate. This
-draft does not activate or approve v2.
+V-1 through V-11 are addressed in this draft; independent documentary
+review and explicit approval of the SIM-00 counter source and v2
+contract by Lionel remain necessary. No GUI-06b/GUI-07 work, hardware
+operation, gain change, new CI qualification campaign or merge is part
+of this document-only candidate. The qualified code on
+`62311164e1f664e9945b0417c7d19df345bf0600` remains unchanged.
