@@ -13,11 +13,12 @@ const assets = new Map([
     ["/assets/style.css", ["public/style.css", "text/css"]], ["/assets/adele.glb", ["public/models/adele.glb", "model/gltf-binary"]],
 ]);
 const server = createServer(async (req, res) => {
-    if (req.url === "/api/v1/clock") {
+    const path = new URL(req.url, "http://127.0.0.1").pathname;
+    if (path === "/api/v1/clock") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ clock_id: "test", host_time_us: stamp() }));
-    } else if (assets.has(req.url)) {
-        const [file, type] = assets.get(req.url);
+    } else if (assets.has(path)) {
+        const [file, type] = assets.get(path);
         res.writeHead(200, { "Content-Type": type }); res.end(await readFile(file));
     } else { res.writeHead(404); res.end(); }
 });

@@ -91,7 +91,7 @@ fn simulation(hub: Hub, fixture: Fixture) {
                 frame["operation"] = json!({"state":"unknown","stop_reason":null});
             }
             frame["sequence"] = json!(sequence);
-            let mut m = motion::unconfigured(&frame);
+            let mut m = motion::unconfigured(&frame, state::OptionalStatus::Absent);
             if let Some(r) = rates {
                 m["max_steps_per_s"] = json!({"left":r[0].get(),"right":r[1].get()});
             }

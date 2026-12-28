@@ -1,6 +1,6 @@
 //! Loopback-only read-only WebSocket endpoint.
 use crate::motion;
-use crate::state::{self, Ingress, MAX_MESSAGE};
+use crate::state::{self, Ingress, OptionalStatus, MAX_MESSAGE};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
@@ -127,14 +127,22 @@ impl Hub {
     /// Exactly one selected producer. Validation and enqueue happen in the
     /// same order. No socket operation occurs here.
     pub fn publish(&self, frame: Value) -> Result<(), &'static str> {
-        let m = motion::unconfigured(&frame);
-        self.publish_motion(frame, m)
+        self.publish_inner(frame, None)
     }
 
     /// The common v1 observations and v2 motion are committed atomically.
     pub fn publish_motion(&self, frame: Value, m: Value) -> Result<(), &'static str> {
+        self.publish_inner(frame, Some(m))
+    }
+
+    fn publish_inner(&self, frame: Value, estimate: Option<Value>) -> Result<(), &'static str> {
         let mut publication = self.publication.lock().map_err(|_| "ingress poisoned")?;
         let published_us = self.clock.now_us()?;
+        // The unconfigured wire variant is structurally fixed; its
+        // reason must use the SAME ingress optional-block verdict.
+        let mut m = estimate
+            .clone()
+            .unwrap_or_else(|| motion::unconfigured(&frame, OptionalStatus::Available));
         motion::validate(&motion::compose(frame.clone(), m.clone()))?;
         if let (Some(old), Some(old_m)) = (publication.ingress.current(), &publication.motion) {
             if old["stream_id"] == frame["stream_id"]
@@ -143,7 +151,10 @@ impl Hub {
                 return Err("motion configuration changed");
             }
         }
-        publication.ingress.accept(&frame)?;
+        let (_, wheels) = publication.ingress.accept(&frame)?;
+        if estimate.is_none() {
+            m = motion::unconfigured(&frame, wheels);
+        }
         publication.published_us = published_us;
         publication.motion = Some(m.clone());
         let _ = self.tx.send(Published {

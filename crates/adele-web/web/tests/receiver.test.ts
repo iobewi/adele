@@ -1,3 +1,4 @@
+import { metricStep } from "../src/motion-view";
 import { Quaternion, Vector3 } from "three";
 import { tiltRotation, TiltDisplay } from "../src/tilt";
 import { PlotHistory, MAX_POINTS, HISTORY_US } from "../src/history";
@@ -564,4 +565,27 @@ test("v2 full motion state survives retention and rejects wrong versions", () =>
     advance(f,93000);
     assert.throws(()=>decodeTimed(packet(),2));
     assert.throws(()=>decodeTimed(packet().replace('"status":"baseline"','"status":"invented"'),2));
+});
+
+test("v2 rate-window chronology and metric graduations", () => {
+    const f=frame();
+    f.operation={state:"armed",stop_reason:null};
+    const t=f.attitude.sample_time_us!;
+    f.time_us=t;
+    f.wheels={sample_time_us:t,left:{emitted_steps:0,radius_um:50000,steps_per_revolution:3200},
+        right:{emitted_steps:0,radius_um:50000,steps_per_revolution:3200},track_width_um:250000};
+    const m={status:"conditional",segment_id:0,max_steps_per_s:{left:15000,right:15000},
+        origin_wheel_us:t-30000,origin_attitude_us:t-30000,previous_wheel_us:t-2400,previous_attitude_us:t-2400,
+        sample_wheel_us:t,sample_attitude_us:t,rate_start_wheel_us:t-16800,rate_start_attitude_us:t-16800,
+        left_arc_um:0,right_arc_um:0,forward_um_s:1234,wheel_yaw_mdeg_s:4321,gyro_up_mdeg_s:1122,
+        x_um:123,y_um:-456,relative_heading_mdeg:321,provenance:"conditional_step_attitude",uncertainty:"unbounded"};
+    const packet=(motion:unknown)=>JSON.stringify({transport_version:2,clock_id:"h1",published_us:0,state:{...f,version:2,motion}});
+    assert.equal(decodeTimed(packet(m),2).motion?.status,"conditional");
+    for(const bad of [{...m,rate_start_attitude_us:t-18001},
+        {...m,rate_start_wheel_us:t-2000,rate_start_attitude_us:t-2000},
+        {...m,rate_start_wheel_us:t-16000,rate_start_attitude_us:t-16000},
+        {...m,rate_start_attitude_us:undefined}]) assert.throws(()=>decodeTimed(packet(bad),2));
+    for (const [minimum,want] of [[.013,.02],[.021,.05],[.101,.2],[.6,1],[1.01,2],[6,10]]) {
+        assert(Math.abs(metricStep(minimum)-want)<1e-12);
+    }
 });

@@ -234,9 +234,10 @@ their actual times, and select the newest coherent committed pair
 before each publication without changing the qualified event calendar
 or inventing data.
 
-Use the actual wheel-capture interval for STEP rate and forward speed;
-the pitch/gyro observations are from their explicitly distinguished IMU
-times. Using nearby (rather than identical) times introduces additional
+Use the actual immediate wheel-capture interval for STEP admission and
+pose integration. For published rates use the trailing source-time
+window defined in section 4 (GUI-06b-R1). The pitch/gyro observations
+are from their explicitly distinguished IMU times. Using nearby (rather than identical) times introduces additional
 approximation, which is not quantified by the present preview.
 No interpolation or extrapolation of missing samples is proposed.
 The maximum skew is a coherence gate, not a guarantee of accuracy.
@@ -259,7 +260,7 @@ nulls, omitted required fields, or numeric zero as a missing estimate.
 | --- | --- |
 | `unavailable` | status, reason, segment_id, max_steps_per_s |
 | `baseline` | status, segment_id, max_steps_per_s, origin_wheel_us, origin_attitude_us |
-| `conditional` | status, segment_id, max_steps_per_s, origin_wheel_us, origin_attitude_us, previous_wheel_us, previous_attitude_us, sample_wheel_us, sample_attitude_us, left_arc_um, right_arc_um, forward_um_s, wheel_yaw_mdeg_s, gyro_up_mdeg_s, x_um, y_um, relative_heading_mdeg, provenance, uncertainty |
+| `conditional` | status, segment_id, max_steps_per_s, origin_wheel_us, origin_attitude_us, previous_wheel_us, previous_attitude_us, sample_wheel_us, sample_attitude_us, rate_start_wheel_us, rate_start_attitude_us, left_arc_um, right_arc_um, forward_um_s, wheel_yaw_mdeg_s, gyro_up_mdeg_s, x_um, y_um, relative_heading_mdeg, provenance, uncertainty |
 
 `segment_id` is null only for unavailable (no active segment), otherwise
 a nonnegative safe integer. `max_steps_per_s` is the configuration
@@ -282,9 +283,10 @@ browser.
 | origin_wheel_us, origin_attitude_us | Nonnegative safe integer source times, first coherent pair |
 | previous_wheel_us, previous_attitude_us | Nonnegative safe integer source times, previous pair |
 | sample_wheel_us, sample_attitude_us | Nonnegative safe integer source times, latest pair |
-| left_arc_um, right_arc_um | Signed safe integers, interval arcs under rolling assumptions |
-| forward_um_s | Signed safe integer, conditional mean longitudinal speed |
-| wheel_yaw_mdeg_s, gyro_up_mdeg_s | Signed safe integers, wheel-derived yaw rate and projected gyro |
+| rate_start_wheel_us, rate_start_attitude_us | Nonnegative safe integer source times, first pair of rate window |
+| left_arc_um, right_arc_um | Signed safe integers, immediate interval arcs under rolling assumptions |
+| forward_um_s | Signed safe integer, conditional mean longitudinal speed over the rate window |
+| wheel_yaw_mdeg_s, gyro_up_mdeg_s | Signed safe integers, wheel-derived yaw rate over the rate window and mean of its endpoint gyro projections |
 | x_um, y_um | Signed safe integers, displacement of the **midpoint of the wheel axle projected onto the local ground plane**, not COM or IMU |
 | relative_heading_mdeg | Signed safe integer, unwrapped relative heading |
 | provenance | Constant `conditional_step_attitude` |
@@ -296,6 +298,40 @@ Do not rotate/translate a rendered robot about the IMU or COM in place
 of this point; unequal configured wheel radii retain the planar
 approximation, not a new 3D contact model.
 
+#### GUI-06b-R1 — trailing rate window (O-1)
+
+Approved by Lionel before GUI-07 recording. Keep every accepted pair and
+integrate its immediate interval exactly as before. Do not subsample the
+pose, alter STEP admission, change D-1, or use publication/host time.
+
+For current pair (w, a), select the newest committed pair (rw, ra) in
+the same segment with rw <= w - 16,667 us, or the origin if no such
+pair exists (shorter window during warm-up). Report rw and ra as
+`rate_start_wheel_us` and `rate_start_attitude_us`. No interpolation;
+after warm-up the window spans at least 16,667 us and can be longer
+for irregular arrivals (at most 116,666 us given the 100 ms pair gate).
+No history survives a segment reset, rejection or epoch change.
+Repeated/intermediate events retain the complete previous snapshot,
+including the rate-start timestamps.
+
+Compute each rate-window arc with the exact signed counter delta and
+endpoint pitch difference using that wheel's geometry, as for the
+immediate interval. Divide their mean by (w-rw) in seconds for forward
+speed, and their difference (right minus left) divided by track and
+duration for wheel yaw rate. The gyro diagnostic is the arithmetic
+mean of the world-up gyro projections of those same endpoint pairs;
+it is not a continuous gyro integration. Pose, immediate interval arcs
+and previous-pair timestamps retain their existing meaning. The sender
+must not smooth across a break or use absolute physical truth.
+The schema requires both rate-start timestamps for conditional motion;
+baseline and unavailable are unaffected. At the receiver, validate
+both times as a coherent pair between origin and previous pair
+(inclusive), with matching endpoint identity, window duration no
+greater than 116,666 us and a shorter-than-target window only from the
+origin. Retained snapshots follow the unchanged freshness gates.
+This changes v2 before independent qualification and any v2 recording;
+the v1 contract and schema remain unchanged.
+
 #### Resolution and rounding
 
 The wire resolution is 1 micrometre, 1 micrometre/s, 1 millidegree or
@@ -303,7 +339,7 @@ The wire resolution is 1 micrometre, 1 micrometre/s, 1 millidegree or
 is representation resolution, **not measurement accuracy**. With the
 configured radius r and N external STEP/revolution, one count corresponds
 to 2*pi*r/N of arc. At 50 mm, 3,200 STEP/rev and 250 mm track, one
-additional STEP on one side in 16,667 us produces approximately 2.9 mm/s
+additional STEP on one side over a 16,667 us rate window produces approximately 2.9 mm/s
 of forward-speed increment and 1.35 degrees/s of wheel yaw increment,
 even in perfectly rolling motion. The pitch correction and skew add
 their own effects. This floor depends on geometry, timing and side;

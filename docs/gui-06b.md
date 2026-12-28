@@ -40,9 +40,19 @@ without integration, extrapolation or interpolation across interruption.
 The plot is limited to 3600 samples and redrawn at most about 20 Hz;
 this is a diagnostic display, not a control-loop trace.
 
+R1 retains every coherent pair for immediate pose integration while
+calculating forward speed and wheel yaw from actual endpoint counts and
+pitch over the 16,667 us trailing source-time window (or the shorter
+available history at segment start). The window begins at the newest
+pair at or before the cutoff; no interpolation. The separately published
+rate-start timestamps make the interval explicit, and the gyro diagnostic
+uses its endpoint projections. The plot displays metric graduations
+on both axes with the same physical scale, and the footer identifies
+the selected protocol.
+
 The estimate is conditional on rolling without slipping or missed
 steps; uncertainty is unbounded, not a measured position or a
-slip alarm. Quantization alone at 60 Hz can yield 2.95 mm/s and
+slip alarm. Quantization alone in a 16,667 us rate window can yield 2.95 mm/s and
 1.35 degrees/s with the simulated geometry. The 1 us allowance in the
 rate ceiling accounts for truncated timestamps, not extra motor rate.
 A producer counter reset always requires a new epoch; small resets
@@ -60,3 +70,21 @@ STEP counts and pairing, challenge v2 schema and receiver chronology,
 exercise the real host in a browser and measure runtime throughput at
 the reference conditions. No qualification campaigns or mutation runs
 are added to CI. GUI-07 recording and replay remain out of scope.
+
+
+## R1 differential scope
+
+O-1–O-5 and O-7: rolling rate window, protocol-aware footer, metric
+graduations and spacing, query-aware tilt-browser fixture, targeted
+regression tests, and unconfigured-source reason priority using the
+actual ingress wheel status. No SIM-00 files, v1 schema, dependencies,
+CAD or CI changes. O-6 remains a characterization: the qualified R0
+v2 stream measured 87 kB/s versus 58.5 kB/s in v1. R1 adds two
+timestamps per conditional snapshot; remeasure the new bandwidth
+and latency at the existing 100 kB/s reference before closure.
+Developer smoke check on 300 steady F6 conditional messages: payload
+90.09 kB/s (before WebSocket/TCP overhead), mean 1506.7 bytes, rate
+windows 16,826–16,827 us. This unshaped local check is not independent
+qualification of a radio or constrained link.
+No performance claim on the maintainer's GPU; measure 55 FPS or more
+at the existing desktop reference. GUI-07 remains excluded.

@@ -15,6 +15,12 @@ const scaled = (n: number, scale: number) => {
     return s === "-0.000" ? "0.000" : s;
 };
 
+// 1–2–5 metric grid; a shared world scale on both axes.
+export function metricStep(minimum: number): number {
+    const decade=10**Math.floor(Math.log10(minimum));
+    return ([1,2,5,10].find(n=>n*decade>=minimum) ?? 10)*decade;
+}
+
 export function describeMotion(view: View): { state: string; current: boolean } {
     const m = view.motion, f = view.frame;
     if (!m || !f) return {state:"Unavailable",current:false};
@@ -37,7 +43,7 @@ export function updateMotion(view: View) {
     }
     if (!m || m.status==="unavailable") {
         interrupted=true;
-        for(const key of ["x","y","speed","heading","yaw","gyro","time"]) set("motion-"+key,"—");
+        for(const key of ["x","y","speed","heading","yaw","gyro","time","window"]) set("motion-"+key,"—");
     } else {
         const [w,a]=motionTimes(m);
         if(segment!==m.segment_id) {
@@ -47,6 +53,7 @@ export function updateMotion(view: View) {
         if(m.status==="conditional") {
             set("motion-x",scaled(m.x_um,1000000)+" m");
             set("motion-y",scaled(m.y_um,1000000)+" m");
+            set("motion-window",scaled(w-m.rate_start_wheel_us,1000)+" ms");
             set("motion-speed",scaled(m.forward_um_s,1000000)+" m/s");
             set("motion-heading",scaled(m.relative_heading_mdeg,1000)+" °");
             set("motion-yaw",scaled(m.wheel_yaw_mdeg_s,1000)+" °/s");
@@ -57,7 +64,7 @@ export function updateMotion(view: View) {
                 lastPair=w; interrupted=false; dirty=true;
             }
         } else {
-            for(const key of ["x","y","speed","heading","yaw","gyro"]) set("motion-"+key,"—");
+            for(const key of ["x","y","speed","heading","yaw","gyro","window"]) set("motion-"+key,"—");
         }
         if(!desc.current) interrupted=true;
     }
@@ -75,11 +82,32 @@ export function updateMotion(view: View) {
     if(points.length===0) return;
     let minX=0,maxX=0,minY=0,maxY=0;
     for(const p of points){ minX=Math.min(minX,p.x);maxX=Math.max(maxX,p.x);minY=Math.min(minY,p.y);maxY=Math.max(maxY,p.y); }
-    const scale=Math.min(Math.max(1,width-46)/Math.max(.02,maxX-minX),Math.max(1,height-46)/Math.max(.02,maxY-minY));
-    const screen=(p:Point)=>[width/2+(p.x-(minX+maxX)/2)*scale,height/2-(p.y-(minY+maxY)/2)*scale];
+    const left=48, right=Math.max(left+1,width-12), top=18, bottom=height-28;
+    const plotW=right-left, plotH=bottom-top;
+    const scale=Math.min(plotW/Math.max(.02,maxX-minX),plotH/Math.max(.02,maxY-minY));
+    const cx=(minX+maxX)/2, cy=(minY+maxY)/2;
+    const screen=(p:Point)=>[(left+right)/2+(p.x-cx)*scale,(top+bottom)/2-(p.y-cy)*scale];
     const [ox,oy]=screen({x:0,y:0,breakBefore:true});
-    ctx.strokeStyle="#64748b";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(0,oy);ctx.lineTo(width,oy);ctx.moveTo(ox,0);ctx.lineTo(ox,height);ctx.stroke();
-    ctx.fillStyle="#94a3b8";ctx.font="12px sans-serif";ctx.fillText("x forward (m)",8,height-5);ctx.fillText("y left (m)",8,14);
+    const step=metricStep(64/scale);
+    const label=(n:number)=> Number(n.toPrecision(10)).toString();
+    ctx.font="11px sans-serif"; ctx.lineWidth=1;
+    ctx.fillStyle="#94a3b8"; ctx.strokeStyle="#334155";
+    const grid=(min:number,max:number,draw:(v:number)=>void)=>{
+        for(let i=Math.ceil(min/step);i<=Math.floor(max/step);i++) draw(i*step);
+    };
+    grid(cx-plotW/(2*scale),cx+plotW/(2*scale),v=>{
+        const [x]=screen({x:v,y:0,breakBefore:true});
+        ctx.beginPath();ctx.moveTo(x,top);ctx.lineTo(x,bottom);ctx.stroke();
+        ctx.textAlign="center";ctx.fillText(label(v),x,bottom+13);
+    });
+    grid(cy-plotH/(2*scale),cy+plotH/(2*scale),v=>{
+        const [,y]=screen({x:0,y:v,breakBefore:true});
+        ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();
+        ctx.textAlign="right";ctx.fillText(label(v),left-5,y+4);
+    });
+    ctx.strokeStyle="#64748b";ctx.beginPath();ctx.moveTo(left,oy);ctx.lineTo(right,oy);ctx.moveTo(ox,top);ctx.lineTo(ox,bottom);ctx.stroke();
+    ctx.textAlign="left";ctx.fillText("y left (m)",4,11);
+    ctx.textAlign="right";ctx.fillText("x forward (m)",right,height-1);
     ctx.strokeStyle="#38bdf8";ctx.lineWidth=2;ctx.beginPath();
     for(let i=0;i<points.length;i++){ const p=points[i], [x,y]=screen(p); if(i===0||p.breakBefore)ctx.moveTo(x,y);else ctx.lineTo(x,y);}
     ctx.stroke();

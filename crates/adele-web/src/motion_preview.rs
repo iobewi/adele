@@ -3,12 +3,14 @@
 //! No position or absolute heading measurement is claimed.
 use crate::state::{Ingress, OptionalStatus};
 use serde_json::Value;
+use std::collections::VecDeque;
 use std::f64::consts::TAU;
 use std::num::NonZeroU64;
 
 const MAX_AGE_US: u64 = 7_000;
 // Proposed GUI-06a gates, not changes to the frozen v1 contract.
 const MAX_INTERVAL_US: u64 = 100_000;
+pub const RATE_WINDOW_US: u64 = 16_667;
 const MAX_PITCH_MDEG: i64 = 30_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,11 +40,13 @@ pub struct ConditionalMotion {
     pub previous_attitude_us: u64,
     pub sample_us: u64,
     pub attitude_us: u64,
+    pub rate_start_us: u64,
+    pub rate_start_attitude_us: u64,
     pub left_arc_m: f64,
     pub right_arc_m: f64,
     pub forward_m_s: f64,
     pub wheel_yaw_rad_s: f64,
-    // Mean endpoint gyro projection on world up. Diagnostic only.
+    // Mean of the rate-window endpoint gyro projections on world up. Diagnostic only.
     pub gyro_up_rad_s: f64,
     pub yaw_disagreement_rad_s: f64,
     // Local segment frame; heading zero is arbitrary.
@@ -144,6 +148,7 @@ pub struct MotionPreview {
     ingress: Ingress,
     epoch: Option<String>,
     previous: Option<Sample>,
+    rate_history: VecDeque<Sample>,
     last_seen: Option<Sample>,
     origin_us: u64,
     origin_attitude_us: u64,
@@ -164,6 +169,7 @@ impl MotionPreview {
             ingress: Ingress::default(),
             epoch: None,
             previous: None,
+            rate_history: VecDeque::new(),
             last_seen: None,
             origin_us: 0,
             origin_attitude_us: 0,
@@ -179,6 +185,7 @@ impl MotionPreview {
 
     fn reset(&mut self) {
         self.previous = None;
+        self.rate_history.clear();
         self.origin_us = 0;
         self.origin_attitude_us = 0;
         self.x = 0.0;
@@ -234,6 +241,7 @@ impl MotionPreview {
         }
         let Some(previous) = self.previous else {
             self.previous = Some(current);
+            self.rate_history.push_back(current);
             self.origin_us = current.time_us;
             self.origin_attitude_us = current.attitude_us;
             return MotionObservation::Baseline {
@@ -264,7 +272,6 @@ impl MotionPreview {
                 return self.unavailable(Unavailable::StepRateExceeded);
             }
         }
-        let dt = dt_us as f64 * 1e-6;
         let delta_pitch = current.pitch_rad - previous.pitch_rad;
         // Exact signed delta before float conversion: counters are int53,
         // so their difference fits i64 even across opposite extremes.
@@ -290,7 +297,27 @@ impl MotionPreview {
         self.y += distance * sinc * direction.sin();
         self.heading += yaw;
         self.previous = Some(current);
-        let gyro = (previous.gyro_up_rad_s + current.gyro_up_rad_s) / 2.0;
+        // Select the newest actual committed pair at or before the
+        // 16,667 us cutoff, or the segment origin during warm-up.
+        // Never interpolate STEP counts; never cross an invalidation.
+        while self
+            .rate_history
+            .get(1)
+            .is_some_and(|p| current.time_us - p.time_us >= RATE_WINDOW_US)
+        {
+            self.rate_history.pop_front();
+        }
+        let start = *self.rate_history.front().expect("segment baseline");
+        let duration = (current.time_us - start.time_us) as f64 * 1e-6;
+        let rate_arc: [f64; 2] = std::array::from_fn(|i| {
+            current.radius_m[i]
+                * (TAU * (current.counts[i] - start.counts[i]) as f64 / current.pulses[i] as f64
+                    + (current.pitch_rad - start.pitch_rad))
+        });
+        let forward = (rate_arc[0] + rate_arc[1]) / (2.0 * duration);
+        let yaw_rate = (rate_arc[1] - rate_arc[0]) / (current.track_m * duration);
+        let gyro = (start.gyro_up_rad_s + current.gyro_up_rad_s) / 2.0;
+        self.rate_history.push_back(current);
         MotionObservation::Conditional(ConditionalMotion {
             origin_sample_us: self.origin_us,
             origin_attitude_us: self.origin_attitude_us,
@@ -298,12 +325,14 @@ impl MotionPreview {
             previous_attitude_us: previous.attitude_us,
             sample_us: current.time_us,
             attitude_us: current.attitude_us,
+            rate_start_us: start.time_us,
+            rate_start_attitude_us: start.attitude_us,
             left_arc_m: arc[0],
             right_arc_m: arc[1],
-            forward_m_s: distance / dt,
-            wheel_yaw_rad_s: yaw / dt,
+            forward_m_s: forward,
+            wheel_yaw_rad_s: yaw_rate,
             gyro_up_rad_s: gyro,
-            yaw_disagreement_rad_s: yaw / dt - gyro,
+            yaw_disagreement_rad_s: yaw_rate - gyro,
             x_m: self.x,
             y_m: self.y,
             relative_heading_rad: self.heading,

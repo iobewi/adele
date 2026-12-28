@@ -550,6 +550,23 @@ async fn v2_is_explicit_and_v1_payload_stays_compatible() {
     let mut r = request();
     r.headers_mut()
         .insert("sec-websocket-protocol", "adele-timed-v2".parse().unwrap());
+    for (origin, protocol) in [
+        ("null", "adele-timed-v2"),
+        ("http://other", "adele-timed-v2"),
+        ("", "adele-timed-v2"),
+        ("", "adele-timed-v1"),
+    ] {
+        let mut bad = request();
+        if !origin.is_empty() {
+            bad.headers_mut().insert("origin", origin.parse().unwrap());
+        }
+        if origin.is_empty() && protocol == "adele-timed-v2" {
+            bad.headers_mut().remove("origin");
+        }
+        bad.headers_mut()
+            .insert("sec-websocket-protocol", protocol.parse().unwrap());
+        assert!(tokio_tungstenite::connect_async(bad).await.is_err());
+    }
     let (mut v2, response) = tokio_tungstenite::connect_async(r).await.unwrap();
     assert_eq!(
         response.headers()["sec-websocket-protocol"],
@@ -579,4 +596,40 @@ async fn v2_is_explicit_and_v1_payload_stays_compatible() {
     base["version"] = json!(1);
     base["stream_id"] = a["state"]["stream_id"].clone();
     assert_eq!(a["state"], base);
+}
+
+#[test]
+fn unconfigured_source_uses_optional_wheel_status_and_precedence() {
+    let hub = Hub::default();
+    let mut rx = hub.subscribe();
+    let mut f = example();
+    f["source_kind"] = json!("real");
+    f["wheels"] = json!({"sample_time_us":999000,
+        "left":{"emitted_steps":0,"radius_um":50000,"steps_per_revolution":3200},
+        "right":{"emitted_steps":0,"radius_um":50000,"steps_per_revolution":3200},"track_width_um":250000});
+    let publish = |f: &Value,
+                   rx: &mut tokio::sync::broadcast::Receiver<adele_web::transport::Published>,
+                   reason: &str| {
+        hub.publish(f.clone()).unwrap();
+        let m = rx.try_recv().unwrap().motion;
+        assert_eq!(m["reason"], reason);
+    };
+    publish(&f, &mut rx, "configuration_missing");
+    f["sequence"] = json!(1);
+    f["wheels"]["sample_time_us"] = json!(1000001);
+    publish(&f, &mut rx, "wheels_unavailable");
+    f["sequence"] = json!(2);
+    f["wheels"]["sample_time_us"] = json!(998999);
+    publish(&f, &mut rx, "wheels_unavailable");
+    f["sequence"] = json!(3);
+    f["wheels"]["sample_time_us"] = json!(999001);
+    f["wheels"]["track_width_um"] = json!(227000);
+    publish(&f, &mut rx, "wheels_unavailable");
+    f["sequence"] = json!(4);
+    f["operation"] = json!({"state":"inhibited","stop_reason":"watchdog"});
+    publish(&f, &mut rx, "inhibited");
+    f["stream_id"] = json!("next");
+    f["sequence"] = json!(0);
+    f["operation"] = json!({"state":"armed","stop_reason":null});
+    publish(&f, &mut rx, "configuration_missing");
 }

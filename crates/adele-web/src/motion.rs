@@ -1,5 +1,5 @@
 //! Version 2 motion snapshots. No integration in the browser or actuator path.
-use crate::motion_preview::{MotionObservation, MotionPreview, Unavailable};
+use crate::motion_preview::{MotionObservation, MotionPreview, Unavailable, RATE_WINDOW_US};
 use serde_json::{json, Value};
 use std::num::NonZeroU64;
 use std::sync::OnceLock;
@@ -103,7 +103,8 @@ impl MotionProducer {
                         "max_steps_per_s":self.rates,"origin_wheel_us":m.origin_sample_us,
                         "origin_attitude_us":m.origin_attitude_us,"previous_wheel_us":m.previous_sample_us,
                         "previous_attitude_us":m.previous_attitude_us,"sample_wheel_us":m.sample_us,
-                        "sample_attitude_us":m.attitude_us,"left_arc_um":l,"right_arc_um":r,
+                        "sample_attitude_us":m.attitude_us,"rate_start_wheel_us":m.rate_start_us,
+                        "rate_start_attitude_us":m.rate_start_attitude_us,"left_arc_um":l,"right_arc_um":r,
                         "forward_um_s":v,"wheel_yaw_mdeg_s":yaw,"gyro_up_mdeg_s":gyro,
                         "x_um":x,"y_um":y,"relative_heading_mdeg":heading,
                         "provenance":"conditional_step_attitude","uncertainty":"unbounded"})
@@ -119,14 +120,14 @@ impl MotionProducer {
 
 /// Backward-compatible v1 source: do not infer rates from commands or
 /// counter differences. A future real producer needs actual configuration.
-pub fn unconfigured(frame: &Value) -> Value {
+pub fn unconfigured(frame: &Value, wheels: crate::state::OptionalStatus) -> Value {
     let r = if frame["run_state"] != "running" {
         Unavailable::NotRunning
     } else if frame["operation"]["state"] == "inhibited" {
         Unavailable::Inhibited
     } else if frame["operation"]["state"] != "armed" {
         Unavailable::NotArmed
-    } else if frame["wheels"].is_null() {
+    } else if wheels != crate::state::OptionalStatus::Available {
         Unavailable::WheelsUnavailable
     } else if frame["attitude"]["state"] != "valid" || frame["attitude"]["reference_ready"] != true
     {
@@ -185,6 +186,20 @@ pub fn validate(frame: &Value) -> Result<(), &'static str> {
         let pa = time("previous_attitude_us");
         let w = time("sample_wheel_us");
         let a = time("sample_attitude_us");
+        let rw = time("rate_start_wheel_us");
+        let ra = time("rate_start_attitude_us");
+        if !valid_pair(rw, ra)
+            || rw < ow
+            || ra < oa
+            || rw > pw
+            || ra > pa
+            || (rw == ow) != (ra == oa)
+            || (rw == pw) != (ra == pa)
+            || w - rw > RATE_WINDOW_US + 99_999
+            || (w - rw < RATE_WINDOW_US && (rw != ow || ra != oa))
+        {
+            return Err("rate window");
+        }
         if !valid_pair(pw, pa)
             || !valid_pair(w, a)
             || ow > pw

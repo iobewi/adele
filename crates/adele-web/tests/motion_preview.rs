@@ -385,3 +385,102 @@ fn v2_pair_skew_boundary_and_schema() {
         assert!(validate(&wire).is_err());
     }
 }
+
+#[test]
+fn rolling_rate_window_uses_actual_pairs_without_changing_position() {
+    // At roughly 416 Hz a single step must not become a 2.4 ms speed spike.
+    // Irregular timestamps distinguish a real source window from averaging
+    // a fixed number of observations or dividing by a nominal period.
+    let mut p = preview();
+    let t0 = 100_000;
+    baseline(&mut p, &frame(0, t0, [0, 0], 0));
+    let times = [
+        2_400, 4_800, 7_200, 9_600, 12_000, 14_400, 16_800, 19_300, 21_900,
+    ];
+    let step = 0.045 * TAU / 3600.0;
+    for (i, &t) in times.iter().enumerate() {
+        let n = if t >= 16_800 { 1 } else { 0 };
+        let m = conditional(p.observe(&frame(i as u64 + 1, t0 + t, [n, n], 0)));
+        let start = if t >= 21_900 {
+            4_800
+        } else if t >= 19_300 {
+            2_400
+        } else {
+            0
+        };
+        assert_eq!(m.rate_start_us, t0 + start);
+        assert_eq!(m.rate_start_attitude_us, t0 + start);
+        near(m.forward_m_s, n as f64 * step / ((t - start) as f64 * 1e-6));
+        near(m.x_m, n as f64 * step);
+        near(m.left_arc_m, if t == 16_800 { step } else { 0.0 });
+    }
+    let mut f = frame(10, 130_000, [1, 1], 0);
+    f["operation"] = json!({"state":"inhibited","stop_reason":"watchdog"});
+    assert_eq!(
+        p.observe(&f),
+        MotionObservation::Unavailable(Unavailable::Inhibited)
+    );
+    baseline(&mut p, &frame(11, 132_000, [50, 50], 0));
+    let m = conditional(p.observe(&frame(12, 134_000, [51, 51], 0)));
+    assert_eq!(m.rate_start_us, 132_000);
+    near(m.forward_m_s, step / 0.002);
+    near(m.x_m, step);
+}
+
+#[test]
+fn rate_window_asymmetric_arcs_gyro_projection_and_published_units() {
+    use adele_web::motion::{compose, validate, MotionProducer};
+    let mut p = MotionProducer::new(Some([NonZeroU64::new(15_000).unwrap(); 2])).unwrap();
+    let t = 100_000;
+    let mut f = frame(0, t, [0, 0], 15000);
+    f["wheels"]["right"]["steps_per_revolution"] = json!(1800);
+    f["attitude"]["corrected_gyro_mdeg_s"] = json!([10000, 0, 20000]);
+    p.observe(&f).unwrap();
+    let mut previous = f.clone();
+    let mut m = Value::Null;
+    for i in 1..=8 {
+        f = frame(i, t + i * 2400, [i as i64, 0], 15000);
+        f["wheels"]["right"]["steps_per_revolution"] = json!(1800);
+        f["attitude"]["corrected_gyro_mdeg_s"] = json!([10000, 0, 20000 + i * 1000]);
+        m = p.observe(&f).unwrap();
+        validate(&compose(f.clone(), m.clone())).unwrap();
+        if i == 1 {
+            previous = f.clone();
+        }
+    }
+    // At 19.2 ms the newest older-than-window pair is at 2.4 ms.
+    assert_eq!(m["rate_start_wheel_us"], 102400);
+    let arc = 0.045 * TAU * 7.0 / 3600.0;
+    let yaw = -arc / 0.227;
+    assert_eq!(
+        m["wheel_yaw_mdeg_s"],
+        (yaw.to_degrees() / 0.0168 * 1000.0).round() as i64
+    );
+    let gyro = |f: &Value| -> f64 {
+        let up = &f["attitude"]["up_q30"];
+        let g = &f["attitude"]["corrected_gyro_mdeg_s"];
+        (0..3)
+            .map(|i| {
+                up[i].as_i64().unwrap() as f64 * g[i].as_i64().unwrap() as f64
+                    / (1_u64 << 30) as f64
+            })
+            .sum()
+    };
+    assert_eq!(
+        m["gyro_up_mdeg_s"],
+        ((gyro(&previous) + gyro(&f)) / 2.0).round() as i64
+    );
+    let heading = -(0.045 * TAU * 8.0 / 3600.0) / 0.227;
+    assert_eq!(
+        m["relative_heading_mdeg"],
+        (heading.to_degrees() * 1000.0).round() as i64
+    );
+    let mut bad = m.clone();
+    bad["rate_start_wheel_us"] = json!(119000);
+    assert!(validate(&compose(f.clone(), bad)).is_err());
+    let mut bad = m.clone();
+    bad.as_object_mut()
+        .unwrap()
+        .remove("rate_start_attitude_us");
+    assert!(validate(&compose(f, bad)).is_err());
+}

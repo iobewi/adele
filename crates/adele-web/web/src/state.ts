@@ -44,6 +44,7 @@ export type MotionBaseline = { status: "baseline"; segment_id: number; max_steps
 export type MotionConditional = Omit<MotionBaseline, "status"> & {
     status: "conditional"; previous_wheel_us: number; previous_attitude_us: number;
     sample_wheel_us: number; sample_attitude_us: number; left_arc_um: number; right_arc_um: number;
+    rate_start_wheel_us: number; rate_start_attitude_us: number;
     forward_um_s: number; wheel_yaw_mdeg_s: number; gyro_up_mdeg_s: number;
     x_um: number; y_um: number; relative_heading_mdeg: number;
     provenance: "conditional_step_attitude"; uncertainty: "unbounded";
@@ -141,6 +142,14 @@ function validateMotion(f: Frame, m: Motion) {
         || m.origin_wheel_us > m.previous_wheel_us || m.origin_attitude_us > m.previous_attitude_us
         || m.previous_wheel_us >= w || m.previous_attitude_us >= a
         || w-m.previous_wheel_us>100000 || a-m.previous_attitude_us>100000)) throw Error("motion interval");
+    if (m.status === "conditional") {
+        const rw=m.rate_start_wheel_us, ra=m.rate_start_attitude_us;
+        if (!pair(rw,ra) || rw<m.origin_wheel_us || ra<m.origin_attitude_us
+            || rw>m.previous_wheel_us || ra>m.previous_attitude_us
+            || (rw===m.origin_wheel_us)!==(ra===m.origin_attitude_us)
+            || (rw===m.previous_wheel_us)!==(ra===m.previous_attitude_us)
+            || w-rw>116666 || (w-rw<16667 && (rw!==m.origin_wheel_us || ra!==m.origin_attitude_us))) throw Error("rate window");
+    }
     if (f.time_us-w>100000 || f.time_us-a>100000 || f.wheels.sample_time_us<w
         || f.wheels.sample_time_us>f.time_us || f.attitude.sample_time_us===null
         || f.attitude.sample_time_us<a) throw Error("motion chronology");

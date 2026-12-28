@@ -48,6 +48,10 @@ const notices: Record<View["status"], string> = {
 };
 
 function paint() {
+    set("protocol-version", "v" + version);
+    set("protocol-motion", version === 1
+        ? "STEP counts are not measured rotation · No position or heading estimate in v1"
+        : "STEP counts are not measured rotation · Conditional position and relative heading, not absolute measurements");
     const view = receiver.view(performance.now());
     const f = view.frame, a = f?.attitude;
     set("link", view.connected ? "Connected" : "Disconnected");

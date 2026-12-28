@@ -698,6 +698,8 @@
             "previous_attitude_us",
             "sample_wheel_us",
             "sample_attitude_us",
+            "rate_start_wheel_us",
+            "rate_start_attitude_us",
             "left_arc_um",
             "right_arc_um",
             "forward_um_s",
@@ -748,6 +750,12 @@
               "$ref": "#/$defs/uint53"
             },
             "sample_attitude_us": {
+              "$ref": "#/$defs/uint53"
+            },
+            "rate_start_wheel_us": {
+              "$ref": "#/$defs/uint53"
+            },
+            "rate_start_attitude_us": {
               "$ref": "#/$defs/uint53"
             },
             "left_arc_um": {

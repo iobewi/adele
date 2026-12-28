@@ -16,10 +16,13 @@ for (const [mode,port] of [["f6",18881],["f1",18882]]) {
         const errors=[];
         page.on("pageerror",error=>errors.push(String(error)));
         await page.goto("http://127.0.0.1:"+port+"/");
+        assert.equal(await page.locator("#protocol-version").textContent(),"v2");
+        assert.match(await page.locator("#protocol-motion").textContent(),/Conditional position and relative heading/);
         if(mode==="f6"){
             await page.waitForFunction(()=>document.getElementById("motion-status")?.textContent==="Conditional · current",null,{timeout:30000});
             assert.match(await page.locator("#motion-x").textContent(),/^-?\d+\.\d+ m$/);
             assert.equal(await page.locator("#motion-path-state").textContent(),"Conditional trajectory");
+            assert.match(await page.locator("#motion-window").textContent(),/^\d+\.\d+ ms$/);
         }else{
             await page.waitForFunction(()=>document.getElementById("motion-status")?.textContent==="Unavailable · wheels unavailable",null,{timeout:30000});
             assert.equal(await page.locator("#motion-x").textContent(),"—");
