@@ -445,3 +445,11 @@ counter source and corrected v2 contract by Lionel remains necessary. No GUI-06b
 operation, gain change, new CI qualification campaign or merge is part
 of this document-only candidate. The qualified code on
 `62311164e1f664e9945b0417c7d19df345bf0600` remains unchanged.
+
+## Maintainer decision — 2026-12-28
+
+GUI-06a-R1 is accepted and closed at `62311164e1f664e9945b0417c7d19df345bf0600`.
+The maintainer approved V-1 through V-11 with D-1, passive SIM-00
+STEP observation, and development of GUI-06b. This is approval of the
+contract, not independent qualification of its implementation.
+R1-O1 through R1-O3 are tracked in GUI-06b.

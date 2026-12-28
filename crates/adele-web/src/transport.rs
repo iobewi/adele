@@ -1,4 +1,5 @@
 //! Loopback-only read-only WebSocket endpoint.
+use crate::motion;
 use crate::state::{self, Ingress, MAX_MESSAGE};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
@@ -20,6 +21,7 @@ const PING_PERIOD: Duration = Duration::from_millis(200);
 const PONG_LIMIT: Duration = Duration::from_millis(500);
 const HEARTBEAT_PERIOD: Duration = Duration::from_millis(200);
 const TIMED_PROTOCOL: &str = "adele-timed-v1";
+const V2_PROTOCOL: &str = "adele-timed-v2";
 const TIMED_MAX: usize = MAX_MESSAGE + 512;
 
 // The Linux adjusted monotonic clock can be slewed by time discipline
@@ -88,12 +90,14 @@ impl HostClock {
 #[derive(Clone, Debug)]
 pub struct Published {
     pub frame: Value,
+    pub motion: Value,
     pub published_us: u64,
 }
 
 #[derive(Default)]
 struct Publication {
     ingress: Ingress,
+    motion: Option<Value>,
     published_us: u64,
 }
 
@@ -109,6 +113,7 @@ pub struct Hub {
 impl Default for Hub {
     fn default() -> Self {
         state::prepare_schema();
+        motion::prepare_schema();
         let (tx, _) = broadcast::channel(CAPACITY);
         Self {
             tx,
@@ -122,12 +127,28 @@ impl Hub {
     /// Exactly one selected producer. Validation and enqueue happen in the
     /// same order. No socket operation occurs here.
     pub fn publish(&self, frame: Value) -> Result<(), &'static str> {
+        let m = motion::unconfigured(&frame);
+        self.publish_motion(frame, m)
+    }
+
+    /// The common v1 observations and v2 motion are committed atomically.
+    pub fn publish_motion(&self, frame: Value, m: Value) -> Result<(), &'static str> {
         let mut publication = self.publication.lock().map_err(|_| "ingress poisoned")?;
         let published_us = self.clock.now_us()?;
+        motion::validate(&motion::compose(frame.clone(), m.clone()))?;
+        if let (Some(old), Some(old_m)) = (publication.ingress.current(), &publication.motion) {
+            if old["stream_id"] == frame["stream_id"]
+                && old_m["max_steps_per_s"] != m["max_steps_per_s"]
+            {
+                return Err("motion configuration changed");
+            }
+        }
         publication.ingress.accept(&frame)?;
         publication.published_us = published_us;
+        publication.motion = Some(m.clone());
         let _ = self.tx.send(Published {
             frame,
+            motion: m,
             published_us,
         });
         Ok(())
@@ -145,6 +166,7 @@ impl Hub {
         let publication = self.publication.lock().map_err(|_| "ingress poisoned")?;
         let current = publication.ingress.current().map(|frame| Published {
             frame: frame.clone(),
+            motion: publication.motion.clone().expect("committed motion"),
             published_us: publication.published_us,
         });
         Ok((current, self.tx.subscribe()))
@@ -167,6 +189,7 @@ impl Hub {
                 publication.published_us = published_us;
                 let _ = self.tx.send(Published {
                     frame,
+                    motion: publication.motion.clone().expect("committed motion"),
                     published_us,
                 });
             }
@@ -212,6 +235,7 @@ pub fn router(hub: Hub, port: u16) -> Router {
         .route("/assets/adele.glb", get(model_glb))
         .route("/api/v1/clock", get(clock))
         .route("/api/v1/state", get(upgrade))
+        .route("/api/v2/state", get(upgrade_v2))
         .with_state(server)
 }
 
@@ -347,7 +371,36 @@ async fn upgrade(State(s): State<Server>, headers: HeaderMap, ws: WebSocketUpgra
     ws.protocols([TIMED_PROTOCOL])
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| stream(socket, rx, current, id, clock))
+        .on_upgrade(move |socket| stream(socket, rx, current, id, clock, false))
+}
+
+async fn upgrade_v2(State(s): State<Server>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    if !exactly(&headers, header::HOST, &s.host) || !exactly(&headers, header::ORIGIN, &s.origin) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    // Require the exact offered subprotocol, no implicit downgrade.
+    if !headers
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .any(|v| {
+            v.to_str()
+                .is_ok_and(|s| s.split(',').any(|p| p.trim() == V2_PROTOCOL))
+        })
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let id = s.next_connection.fetch_add(1, Ordering::Relaxed);
+    if id == u64::MAX {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let Ok((current, rx)) = s.hub.subscribe_current() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let clock = s.hub.clock.clone();
+    ws.protocols([V2_PROTOCOL])
+        .max_message_size(MAX_MESSAGE)
+        .max_frame_size(MAX_MESSAGE)
+        .on_upgrade(move |socket| stream(socket, rx, current, id, clock, true))
 }
 
 async fn stream(
@@ -356,10 +409,16 @@ async fn stream(
     mut current: Option<Published>,
     id: u64,
     clock: Arc<HostClock>,
+    v2: bool,
 ) {
-    let timed = socket
-        .protocol()
-        .is_some_and(|p| p.as_bytes() == TIMED_PROTOCOL.as_bytes());
+    let timed = socket.protocol().is_some_and(|p| {
+        p.as_bytes()
+            == if v2 {
+                V2_PROTOCOL.as_bytes()
+            } else {
+                TIMED_PROTOCOL.as_bytes()
+            }
+    });
     let mut old_epoch = None;
     let mut epoch = 0_u64;
     let mut sequence = 0_u64;
@@ -409,7 +468,7 @@ async fn stream(
                     None => rx.recv().await,
                 }
             } => {
-                let Ok(Published { mut frame, published_us }) = next else { break };
+                let Ok(Published { mut frame, motion: m, published_us }) = next else { break };
                 let source_epoch = frame["stream_id"].as_str().expect("validated epoch");
                 if old_epoch.as_deref() != Some(source_epoch) {
                     old_epoch = Some(source_epoch.to_owned());
@@ -422,13 +481,14 @@ async fn stream(
                     break;
                 }
                 sequence += 1;
+                if v2 { frame = motion::compose(frame, m); }
                 let Ok(state_text) = serde_json::to_string(&frame) else { break };
                 if state_text.len() > MAX_MESSAGE {
                     break;
                 }
                 let text = if timed {
                     let envelope = json!({
-                        "transport_version": 1,
+                        "transport_version": if v2 { 2 } else { 1 },
                         "clock_id": clock.id,
                         "published_us": published_us,
                         "state": frame,

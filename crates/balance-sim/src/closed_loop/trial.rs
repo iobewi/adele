@@ -5,7 +5,7 @@ use super::robustness::{self, Case, MATCH_NS, PULSE_END_NS, PULSE_START_NS};
 use super::{mechanics, motor, schedule, SLEW_RAD_S2};
 use super::{Fixture, Gains, FREQUENCY_HZ, MAX_STEPS_S};
 use crate::constraint::{self, Mode, Reaction};
-use crate::control_adapter::{Adapter, Event, Fault, Observer};
+use crate::control_adapter::{Adapter, CommittedSteps, Event, Fault, Observer};
 use crate::drive::{inhibition_complete, Drive};
 use crate::integrator::{self, Limits, Plant, Point};
 use crate::mechanics::{Mechanics, State};
@@ -872,7 +872,26 @@ fn run_with_setup(
             break;
         }
         point = segment.right;
-        let due = pipeline.next_acquisition_ns()? == at && elapsed >= PULSE_START_NS;
+        let acquisition_due = pipeline.next_acquisition_ns()? == at;
+        // Passive read of the already executed STEP accumulator, after the
+        // physical boundary and before the IMU acquisition at this knot.
+        // F1 has continuous ideal rotor motion, not applied field pulses.
+        if acquisition_due && adapter.committed_observation().is_some() {
+            if let Actuator::Dynamic(drive) = &actuator {
+                let geometry = model.parameters();
+                let motor_config = motor.parameters();
+                adapter.capture_steps(CommittedSteps {
+                    sample_time_us: at / 1000,
+                    emitted_steps: drive.count(),
+                    radius_um: (geometry.wheel_radius_m.value * 1e6).round() as u64,
+                    track_width_um: (geometry.track_width_m.value * 1e6).round() as u64,
+                    steps_per_revolution: u64::from(motor_config.full_steps)
+                        * u64::from(motor_config.microsteps),
+                    max_steps_per_s: MAX_STEPS_S as u64,
+                });
+            }
+        }
+        let due = acquisition_due && elapsed >= PULSE_START_NS;
         let missing = due && result.dropped_samples < case.drops();
         let delivery = if due && case == Case::LateDelivery && !late_injected {
             late_injected = true;
@@ -983,6 +1002,49 @@ mod tests {
             )
             .unwrap();
             assert_eq!(plain, observed);
+        }
+    }
+
+    #[test]
+    fn gui06b_observes_actual_step_counters_without_changing_trial() {
+        use std::sync::{Arc, Mutex};
+        for fixture in [Fixture::IdealF1, Fixture::DynamicF6] {
+            let samples = Arc::new(Mutex::new(Vec::new()));
+            let copy = samples.clone();
+            let observed = run_with_setup(
+                fixture,
+                robustness::frozen_gains(fixture),
+                1500,
+                1_000_000_000,
+                Case::Nominal,
+                robustness::setup(fixture, 1, Case::Nominal).unwrap(),
+                1,
+                Some(Box::new(move |observation| {
+                    copy.lock().unwrap().push(observation.wheels)
+                })),
+            )
+            .unwrap();
+            let plain = run(
+                fixture,
+                robustness::frozen_gains(fixture),
+                1500,
+                1,
+                1_000_000_000,
+            )
+            .unwrap();
+            assert_eq!(observed, plain);
+            let samples = samples.lock().unwrap();
+            assert!(!samples.is_empty());
+            if fixture == Fixture::IdealF1 {
+                assert!(samples.iter().all(Option::is_none));
+            } else {
+                let steps: Vec<_> = samples.iter().flatten().collect();
+                assert!(!steps.is_empty());
+                assert!(steps
+                    .windows(2)
+                    .all(|p| p[0].sample_time_us <= p[1].sample_time_us));
+                assert!(steps.iter().any(|s| s.emitted_steps != 0));
+            }
         }
     }
 

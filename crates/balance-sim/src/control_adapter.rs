@@ -104,12 +104,25 @@ struct Pending {
     gyro_origin_us: Option<u64>,
 }
 
+/// Common-mode STEP counter capture from an actual dynamic drive edge
+/// accumulator. F1 has no applied field STEP counter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommittedSteps {
+    pub sample_time_us: u64,
+    pub emitted_steps: i64,
+    pub radius_um: u64,
+    pub track_width_um: u64,
+    pub steps_per_revolution: u64,
+    pub max_steps_per_s: u64,
+}
+
 /// Read-only observation taken from the production boundary. No plant state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CommittedObservation {
     pub time_ns: u64,
     pub attitude: attitude_estimator::AttitudeSnapshot,
     pub acquisition: Option<InertialSample>,
+    pub wheels: Option<CommittedSteps>,
     pub armed: bool,
     pub fault: Option<Fault>,
     pub ended: bool,
@@ -209,6 +222,7 @@ impl Adapter {
                 time_ns: self.now_ns,
                 attitude: self.controller.snapshot(),
                 acquisition: None,
+                wheels: None,
                 armed: self.controller.is_armed(),
                 fault: self.fault,
                 ended: false,
@@ -229,6 +243,13 @@ impl Adapter {
         if let Some(cache) = &mut self.observer {
             cache.state.attitude = self.controller.snapshot();
             cache.state.armed = self.controller.is_armed();
+        }
+    }
+
+    /// Only changes the optional observation cache; never a control input.
+    pub(crate) fn capture_steps(&mut self, wheels: CommittedSteps) {
+        if let Some(cache) = &mut self.observer {
+            cache.state.wheels = Some(wheels);
         }
     }
 

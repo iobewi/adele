@@ -145,7 +145,7 @@ fn unsupported_conditions_are_explicit() {
     f["time_us"] = json!(107001);
     check(f, Unavailable::Stale);
     let mut f = frame(0, 100_000, [0, 0], 0);
-    f["wheels"]["sample_time_us"] = json!(99999);
+    f["wheels"]["sample_time_us"] = json!(98999);
     check(f, Unavailable::NotCoincident);
     let mut f = frame(0, 100_000, [0, 0], 0);
     f["operation"] = json!({"state":"inhibited","stop_reason":"watchdog"});
@@ -220,7 +220,7 @@ fn step_rate_bound_independent_per_side_and_direction() {
         for sign in [-1, 1] {
             for dt in [50_u64, 100, 101, 50_000] {
                 let rates = [10_000_u64, 20_000];
-                let limit = (rates[side] * dt).div_ceil(1_000_000) as i64;
+                let limit = (rates[side] * (dt + 1)).div_ceil(1_000_000) as i64;
                 for extra in [0, 1] {
                     let mut p = MotionPreview::new(rates.map(|r| NonZeroU64::new(r).unwrap()));
                     baseline(&mut p, &frame(0, 100_000, [0, 0], 0));
@@ -316,5 +316,72 @@ fn heading_accumulates_across_full_turns_with_both_signs() {
         assert!(m.relative_heading_rad.abs() > TAU);
         near(m.x_m, 0.0);
         near(m.y_m, 0.0);
+    }
+}
+
+#[test]
+fn v2_retains_committed_pair_until_both_members_advance() {
+    use adele_web::motion::{compose, validate, MotionProducer};
+    let mut p = MotionProducer::new(Some([NonZeroU64::new(15_000).unwrap(); 2])).unwrap();
+    let mut f = frame(0, 100_200, [0, 0], 0);
+    f["attitude"]["sample_time_us"] = json!(100_000);
+    let first = p.observe(&f).unwrap();
+    assert_eq!(first["status"], "baseline");
+    assert_eq!(first["segment_id"], 0);
+    validate(&compose(f.clone(), first.clone())).unwrap();
+    f["sequence"] = json!(1);
+    f["time_us"] = json!(102_404);
+    f["attitude"]["sample_time_us"] = json!(102_404);
+    assert_eq!(p.observe(&f).unwrap(), first);
+    f["sequence"] = json!(2);
+    f["time_us"] = json!(102_604);
+    f["wheels"]["sample_time_us"] = json!(102_604);
+    f["wheels"]["left"]["emitted_steps"] = json!(5);
+    f["wheels"]["right"]["emitted_steps"] = json!(30);
+    let committed = p.observe(&f).unwrap();
+    assert_eq!(committed["status"], "conditional");
+    assert_eq!(committed["sample_attitude_us"], 102_404);
+    assert_eq!(committed["sample_wheel_us"], 102_604);
+    assert_ne!(committed["y_um"], 0);
+    for now in [109_404, 109_405, 202_404] {
+        f["sequence"] = json!(f["sequence"].as_u64().unwrap() + 1);
+        f["time_us"] = json!(now);
+        assert_eq!(p.observe(&f).unwrap(), committed);
+        validate(&compose(f.clone(), committed.clone())).unwrap();
+    }
+    f["sequence"] = json!(6);
+    f["time_us"] = json!(202_405);
+    let stopped = p.observe(&f).unwrap();
+    assert_eq!(stopped["reason"], "gap");
+    assert!(stopped["segment_id"].is_null());
+    let f = frame(7, 205_000, [20, 40], 0);
+    let next = p.observe(&f).unwrap();
+    assert_eq!(next["status"], "baseline");
+    assert_eq!(next["segment_id"], 1);
+    let m = p.observe(&frame(8, 210_000, [21, 41], 0)).unwrap();
+    assert_eq!(m["y_um"], 0);
+    assert_eq!(m["relative_heading_mdeg"], 0);
+    let mut f = frame(0, 100, [0, 0], 0);
+    f["stream_id"] = json!("next_epoch");
+    assert_eq!(p.observe(&f).unwrap()["segment_id"], 0);
+}
+
+#[test]
+fn v2_pair_skew_boundary_and_schema() {
+    use adele_web::motion::{compose, validate, MotionProducer};
+    for skew in [1000, 1001] {
+        let mut p = MotionProducer::new(Some([NonZeroU64::new(15_000).unwrap(); 2])).unwrap();
+        let mut f = frame(0, 100_000 + skew, [0, 0], 0);
+        f["attitude"]["sample_time_us"] = json!(100_000);
+        let m = p.observe(&f).unwrap();
+        if skew == 1000 {
+            assert_eq!(m["status"], "baseline");
+        } else {
+            assert_eq!(m["reason"], "skew_exceeded");
+        }
+        let mut wire = compose(f, m);
+        validate(&wire).unwrap();
+        wire["motion"]["truth"] = json!(0);
+        assert!(validate(&wire).is_err());
     }
 }

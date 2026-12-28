@@ -36,6 +36,18 @@
         <p class="plot-state" id="plot-state-pitch">No samples</p>
       </section>
     </section>
+    <section class="panel chart-card">
+      <div class="section-head"><h2>Conditional odometry</h2><span id="motion-status" class="pill" data-tone="muted">Unavailable</span></div>
+      <p class="notice" id="motion-path-state">No trajectory</p>
+      <canvas id="motion-path" aria-label="Estimated axle midpoint trajectory in local metres"></canvas>
+      <dl class="motion-readouts">
+        <div><dt>X (forward)</dt><dd id="motion-x">—</dd></div><div><dt>Y (left)</dt><dd id="motion-y">—</dd></div>
+        <div><dt>Forward speed</dt><dd id="motion-speed">—</dd></div><div><dt>Relative heading</dt><dd id="motion-heading">—</dd></div>
+        <div><dt>Wheel yaw rate</dt><dd id="motion-yaw">—</dd></div><div><dt>Gyro up rate</dt><dd id="motion-gyro">—</dd></div>
+        <div><dt>Wheel / attitude sample</dt><dd id="motion-time">—</dd></div>
+      </dl>
+      <p class="notice">Estimated axle midpoint, not measured position. Assumes rolling without missed steps. Uncertainty unbounded; STEP quantization depends on geometry and sample interval. No slip alarm.</p>
+    </section>
     <div class="plot-toolbar">
       <div><h2>Telemetry history</h2><p class="notice">60 Hz telemetry sampling · not a control-loop tuning trace.</p><p id="plot-provenance" class="notice">Waiting for usable telemetry</p></div>
       <div class="plot-controls"><label for="plot-window">Window</label><select id="plot-window"><option value="5">5 s</option><option value="10" selected>10 s</option><option value="30">30 s</option><option value="60">60 s</option></select><button id="freeze-plots" type="button" aria-pressed="false">Freeze plots</button></div>

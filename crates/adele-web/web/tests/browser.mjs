@@ -48,7 +48,7 @@ async function status(page, expected) {
 try {
     const f6 = await server("f6");
     const page = await newPage();
-    await page.goto(f6.url);
+    await page.goto(new URL("/?protocol=v1", f6.url).href);
     await status(page, "VALID");
     assert.equal(await page.locator("#source").textContent(), "simulated");
     assert.equal(await page.locator("#pose-kind").textContent(), "Live tilt");
@@ -81,7 +81,7 @@ try {
             timers.add(timer);
         });
     });
-    await delayed.goto(f6.url);
+    await delayed.goto(new URL("/?protocol=v1", f6.url).href);
     await status(delayed, "TRANSPORT DELAYED");
     assert.equal(await delayed.locator("#pose-kind").textContent(), "Historical");
     console.log("Browser delayed frames: 300 ms application backlog is not live");
@@ -101,7 +101,7 @@ try {
     emit();
     await sleep(100);
     const reopened = await newPage();
-    await reopened.goto(real.url);
+    await reopened.goto(new URL("/?protocol=v1", real.url).href);
     await status(reopened, "AWAITING PROGRESS");
     const initialEpoch = await reopened.locator("#epoch").textContent();
     await status(reopened, "TRANSPORT STALE");

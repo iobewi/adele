@@ -4,9 +4,11 @@ import { describeObservations } from "./observations";
 import { shouldReconnect } from "./reconnect";
 import { initAttitude, updateAttitude, renderAttitude } from "./attitude-view";
 import { initDashboard, updateDashboard } from "./dashboard";
+import { updateMotion } from "./motion-view";
 
-const receiver = new Receiver();
-const protocol = "adele-timed-v1";
+const version = new URLSearchParams(location.search).get("protocol") === "v1" ? 1 : 2;
+const receiver = new Receiver(version);
+const protocol = version === 1 ? "adele-timed-v1" : "adele-timed-v2";
 let socket: WebSocket | null = null;
 let generation = 0;
 let synchronizing = false;
@@ -95,6 +97,7 @@ function paint() {
     updateReconnect(view);
     updateAttitude(view);
     updateDashboard(view);
+    updateMotion(view);
 }
 
 function clearReconnect() {
@@ -147,7 +150,7 @@ function connect() {
     clearReconnect();
     receiver.close();
     socket?.close();
-    const url = new URL("/api/v1/state", location.href);
+    const url = new URL("/api/v"+version+"/state", location.href);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(url, protocol);
     socket = ws;

@@ -52,7 +52,7 @@ try {
         }, 1000/60);
     });
     const wait = (text) => page.waitForFunction(t => document.getElementById("attitude-model-status")?.textContent === t, text, {timeout: 15000});
-    await page.goto("http://127.0.0.1:" + server.address().port);
+    await page.goto("http://127.0.0.1:" + server.address().port + "/?protocol=v1");
     await wait("Live tilt");
     const canvas = page.locator("#attitude-canvas");
     if (process.env.ADELE_PERF_SECONDS) {

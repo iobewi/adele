@@ -524,3 +524,59 @@ async fn timed_terminal_heartbeat_advances_host_stamp_only() {
     assert!(next["published_us"].as_u64() > first["published_us"].as_u64());
     assert_eq!(next["clock_id"], first["clock_id"]);
 }
+
+#[tokio::test]
+async fn v2_is_explicit_and_v1_payload_stays_compatible() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hub = Hub::default();
+    let server = hub.clone();
+    tokio::spawn(async move {
+        adele_web::transport::serve(listener, server, port)
+            .await
+            .unwrap();
+    });
+    let request = || {
+        let mut r = format!("ws://127.0.0.1:{port}/api/v2/state")
+            .into_client_request()
+            .unwrap();
+        r.headers_mut().insert(
+            "origin",
+            format!("http://127.0.0.1:{port}").parse().unwrap(),
+        );
+        r
+    };
+    assert!(tokio_tungstenite::connect_async(request()).await.is_err());
+    let mut r = request();
+    r.headers_mut()
+        .insert("sec-websocket-protocol", "adele-timed-v2".parse().unwrap());
+    let (mut v2, response) = tokio_tungstenite::connect_async(r).await.unwrap();
+    assert_eq!(
+        response.headers()["sec-websocket-protocol"],
+        "adele-timed-v2"
+    );
+    let mut legacy = format!("ws://127.0.0.1:{port}/api/v1/state")
+        .into_client_request()
+        .unwrap();
+    legacy.headers_mut().insert(
+        "origin",
+        format!("http://127.0.0.1:{port}").parse().unwrap(),
+    );
+    legacy
+        .headers_mut()
+        .insert("sec-websocket-protocol", "adele-timed-v1".parse().unwrap());
+    let mut v1 = tokio_tungstenite::connect_async(legacy).await.unwrap().0;
+    hub.publish(example()).unwrap();
+    let a: Value =
+        serde_json::from_str(v1.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    let b: Value =
+        serde_json::from_str(v2.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(a["transport_version"], 1);
+    assert_eq!(b["transport_version"], 2);
+    adele_web::motion::validate(&b["state"]).unwrap();
+    let mut base = b["state"].clone();
+    base.as_object_mut().unwrap().remove("motion");
+    base["version"] = json!(1);
+    base["stream_id"] = a["state"]["stream_id"].clone();
+    assert_eq!(a["state"], base);
+}

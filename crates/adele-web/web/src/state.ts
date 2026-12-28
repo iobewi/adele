@@ -1,4 +1,5 @@
 import validateSchema from "../.build/state-validator.cjs";
+import validateV2 from "../.build/state-v2-validator.cjs";
 import { MAX_STATE_BYTES, MAX_TIMED_BYTES, parseStrict } from "./lexical";
 
 export type Vec = [number, number, number];
@@ -37,8 +38,20 @@ export type Frame = {
     acquisition: Acquisition | null;
     wheels: Wheels | null;
 };
+export type Rates = { left: number; right: number };
+export type MotionUnavailable = { status: "unavailable"; segment_id: null; max_steps_per_s: Rates | null; reason: string };
+export type MotionBaseline = { status: "baseline"; segment_id: number; max_steps_per_s: Rates; origin_wheel_us: number; origin_attitude_us: number };
+export type MotionConditional = Omit<MotionBaseline, "status"> & {
+    status: "conditional"; previous_wheel_us: number; previous_attitude_us: number;
+    sample_wheel_us: number; sample_attitude_us: number; left_arc_um: number; right_arc_um: number;
+    forward_um_s: number; wheel_yaw_mdeg_s: number; gyro_up_mdeg_s: number;
+    x_um: number; y_um: number; relative_heading_mdeg: number;
+    provenance: "conditional_step_attitude"; uncertainty: "unbounded";
+};
+export type Motion = MotionUnavailable | MotionBaseline | MotionConditional;
 export type TimedFrame = {
-    transport_version: 1;
+    transport_version: 1 | 2;
+    motion?: Motion;
     clock_id: string;
     published_us: number;
     state: Frame;
@@ -95,16 +108,40 @@ export function decodeState(text: string): Frame {
     return validateState(parseStrict(text, MAX_STATE_BYTES).value);
 }
 
-export function decodeTimed(text: string): TimedFrame {
+export function decodeTimed(text: string, version: 1 | 2 = 1): TimedFrame {
     const { value, rootSpans } = parseStrict(text, MAX_TIMED_BYTES);
     if (!exactKeys(value, ["transport_version", "clock_id", "published_us", "state"])
-        || value.transport_version !== 1 || !clockId(value.clock_id) || !uint(value.published_us)) {
+        || value.transport_version !== version || !clockId(value.clock_id) || !uint(value.published_us)) {
         throw Error("timed transport envelope");
     }
     const [start, end] = rootSpans.get("state")!;
     if (new TextEncoder().encode(text.slice(start, end)).length > MAX_STATE_BYTES) throw Error("state size");
-    return {
+    if (version === 1) return {
         transport_version: 1, clock_id: value.clock_id, published_us: value.published_us,
         state: validateState(value.state),
     };
+    if (!validateV2(value.state)) throw Error("v2 state schema");
+    const {motion, ...base} = value.state as Omit<Frame, "version"> & {version: 2; motion: Motion};
+    const state = validateState({...base, version: 1});
+    validateMotion(state, motion);
+    return {transport_version: 2, clock_id: value.clock_id, published_us: value.published_us, state, motion};
+}
+
+export function motionTimes(m: MotionBaseline | MotionConditional): [number, number] {
+    return m.status === "baseline" ? [m.origin_wheel_us, m.origin_attitude_us] : [m.sample_wheel_us,m.sample_attitude_us];
+}
+function validateMotion(f: Frame, m: Motion) {
+    if (m.status === "unavailable") return;
+    if (f.run_state !== "running" || f.operation.state !== "armed" || f.attitude.state !== "valid"
+        || !f.attitude.reference_ready || f.wheels === null) throw Error("motion operation");
+    const pair = (w: number,a: number) => w <= f.time_us && a <= f.time_us && Math.abs(w-a)<=1000;
+    if (!pair(m.origin_wheel_us,m.origin_attitude_us)) throw Error("motion origin");
+    const [w,a] = motionTimes(m);
+    if (m.status === "conditional" && (!pair(m.previous_wheel_us,m.previous_attitude_us) || !pair(w,a)
+        || m.origin_wheel_us > m.previous_wheel_us || m.origin_attitude_us > m.previous_attitude_us
+        || m.previous_wheel_us >= w || m.previous_attitude_us >= a
+        || w-m.previous_wheel_us>100000 || a-m.previous_attitude_us>100000)) throw Error("motion interval");
+    if (f.time_us-w>100000 || f.time_us-a>100000 || f.wheels.sample_time_us<w
+        || f.wheels.sample_time_us>f.time_us || f.attitude.sample_time_us===null
+        || f.attitude.sample_time_us<a) throw Error("motion chronology");
 }

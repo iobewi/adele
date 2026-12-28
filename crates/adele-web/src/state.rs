@@ -57,7 +57,7 @@ fn measurement<T>(value: Measurement<T>, convert: impl FnOnce(T) -> [i32; 3]) ->
 }
 
 /// Projection accepts only the passive boundary type, never Trial or State.
-/// Independent step counters are not yet exposed by these fixtures.
+/// F6 exposes its actual common-mode STEP accumulator, not rotor truth.
 pub fn project(observed: CommittedObservation) -> Value {
     let a = observed.attitude;
     let pair = a.pitch_and_rate.and_then(Result::ok);
@@ -91,7 +91,12 @@ pub fn project(observed: CommittedObservation) -> Value {
             "specific_force_ug":measurement(s.specific_force, |v|v.ug()),
             "angular_velocity_mdeg_s":measurement(s.angular_velocity, |v|v.mdeg_s())
         })),
-        "wheels":null
+        "wheels":observed.wheels.map(|w| {
+            let side = json!({"emitted_steps":w.emitted_steps,"radius_um":w.radius_um,
+                "steps_per_revolution":w.steps_per_revolution});
+            json!({"sample_time_us":w.sample_time_us,"left":side,"right":side,
+                "track_width_um":w.track_width_um})
+        })
     })
 }
 
@@ -210,7 +215,7 @@ fn vector(v: &Value) -> [f64; 3] {
     std::array::from_fn(|i| v[i].as_i64().expect("validated vector") as f64)
 }
 
-fn integer_values(v: &Value) -> bool {
+pub(crate) fn integer_values(v: &Value) -> bool {
     match v {
         Value::Number(n) => n
             .as_i64()

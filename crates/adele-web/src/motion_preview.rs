@@ -1,4 +1,4 @@
-//! Experimental producer-side planar odometry, NOT wired into v1 or control.
+//! Conditional producer-side planar odometry, never a control input.
 //! Every estimate is conditional on rolling without slip or missed steps.
 //! No position or absolute heading measurement is claimed.
 use crate::state::{Ingress, OptionalStatus};
@@ -20,6 +20,7 @@ pub enum Unavailable {
     WheelsUnavailable,
     AttitudeUnavailable,
     NotCoincident,
+    ConfigurationMissing,
     Stale,
     NonPlanar,
     ChangedRepeatedSample,
@@ -32,8 +33,11 @@ pub enum Unavailable {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ConditionalMotion {
     pub origin_sample_us: u64,
+    pub origin_attitude_us: u64,
     pub previous_sample_us: u64,
+    pub previous_attitude_us: u64,
     pub sample_us: u64,
+    pub attitude_us: u64,
     pub left_arc_m: f64,
     pub right_arc_m: f64,
     pub forward_m_s: f64,
@@ -58,6 +62,8 @@ pub enum MotionObservation {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Sample {
     time_us: u64,
+    attitude_us: u64,
+    planar: bool,
     pitch_rad: f64,
     gyro_up_rad_s: f64,
     counts: [i64; 2],
@@ -66,7 +72,7 @@ struct Sample {
     track_m: f64,
 }
 
-fn sample(v: &Value, wheels: OptionalStatus) -> Result<Sample, Unavailable> {
+fn sample(v: &Value, wheels: OptionalStatus, configured: bool) -> Result<Sample, Unavailable> {
     if v["run_state"] != "running" {
         return Err(Unavailable::NotRunning);
     }
@@ -82,24 +88,21 @@ fn sample(v: &Value, wheels: OptionalStatus) -> Result<Sample, Unavailable> {
     if a["state"] != "valid" || a["reference_ready"] != true {
         return Err(Unavailable::AttitudeUnavailable);
     }
+    if !configured {
+        return Err(Unavailable::ConfigurationMissing);
+    }
     let w = &v["wheels"];
     let t = w["sample_time_us"].as_u64().expect("accepted wheels");
-    if a["sample_time_us"].as_u64() != Some(t) {
-        return Err(Unavailable::NotCoincident);
-    }
-    if v["time_us"].as_u64().expect("accepted frame") - t > MAX_AGE_US {
-        return Err(Unavailable::Stale);
-    }
-    let pitch = a["pitch_mdeg"].as_i64().ok_or(Unavailable::NonPlanar)?;
+    let attitude_us = a["sample_time_us"]
+        .as_u64()
+        .ok_or(Unavailable::AttitudeUnavailable)?;
+    let pitch = a["pitch_mdeg"].as_i64();
     let up: [f64; 3] = std::array::from_fn(|i| {
         a["up_q30"][i].as_i64().expect("accepted up vector") as f64 / (1_u64 << 30) as f64
     });
-    if a["upright_hemisphere"] != true
-        || pitch.abs() > MAX_PITCH_MDEG
-        || up[1].abs() > 1_f64.to_radians().sin()
-    {
-        return Err(Unavailable::NonPlanar);
-    }
+    let planar = a["upright_hemisphere"] == true
+        && pitch.is_some_and(|p| p.abs() <= MAX_PITCH_MDEG)
+        && up[1].abs() <= 1_f64.to_radians().sin();
     let gyro_up_rad_s = up
         .iter()
         .enumerate()
@@ -114,7 +117,9 @@ fn sample(v: &Value, wheels: OptionalStatus) -> Result<Sample, Unavailable> {
     let sides = [&w["left"], &w["right"]];
     Ok(Sample {
         time_us: t,
-        pitch_rad: (pitch as f64 / 1000.0).to_radians(),
+        attitude_us,
+        planar,
+        pitch_rad: (pitch.unwrap_or(0) as f64 / 1000.0).to_radians(),
         gyro_up_rad_s,
         counts: sides.map(|side| side["emitted_steps"].as_i64().expect("accepted counter")),
         radius_m: sides
@@ -135,11 +140,13 @@ fn sample(v: &Value, wheels: OptionalStatus) -> Result<Sample, Unavailable> {
 /// pulses/s per side, not a demanded or measured average speed. Any change
 /// requires a new producer epoch and a fresh preview.
 pub struct MotionPreview {
-    max_steps_per_s: [NonZeroU64; 2],
+    max_steps_per_s: Option<[NonZeroU64; 2]>,
     ingress: Ingress,
     epoch: Option<String>,
     previous: Option<Sample>,
+    last_seen: Option<Sample>,
     origin_us: u64,
+    origin_attitude_us: u64,
     x: f64,
     y: f64,
     heading: f64,
@@ -148,21 +155,32 @@ pub struct MotionPreview {
 impl MotionPreview {
     /// Explicit nonzero limits: there is no invented default actuator rate.
     pub fn new(max_steps_per_s: [NonZeroU64; 2]) -> Self {
+        Self::configured(Some(max_steps_per_s))
+    }
+
+    pub fn configured(max_steps_per_s: Option<[NonZeroU64; 2]>) -> Self {
         Self {
             max_steps_per_s,
             ingress: Ingress::default(),
             epoch: None,
             previous: None,
+            last_seen: None,
             origin_us: 0,
+            origin_attitude_us: 0,
             x: 0.0,
             y: 0.0,
             heading: 0.0,
         }
     }
 
+    pub(crate) fn clear_segment(&mut self) {
+        self.reset();
+    }
+
     fn reset(&mut self) {
         self.previous = None;
         self.origin_us = 0;
+        self.origin_attitude_us = 0;
         self.x = 0.0;
         self.y = 0.0;
         self.heading = 0.0;
@@ -181,29 +199,56 @@ impl MotionPreview {
         if self.epoch.as_deref() != Some(epoch) {
             self.reset();
             self.epoch = Some(epoch.to_owned());
+            self.last_seen = None;
         }
-        let current = match sample(v, wheels) {
+        let current = match sample(v, wheels, self.max_steps_per_s.is_some()) {
             Ok(current) => current,
             Err(reason) => return self.unavailable(reason),
         };
+        let now = v["time_us"].as_u64().expect("accepted frame");
+        let candidate = self
+            .previous
+            .is_none_or(|p| current.time_us > p.time_us && current.attitude_us > p.attitude_us);
+        let changed_repeat = self.last_seen.is_some_and(|p| {
+            (p.time_us == current.time_us && p.counts != current.counts)
+                || (p.attitude_us == current.attitude_us
+                    && (p.pitch_rad != current.pitch_rad
+                        || p.gyro_up_rad_s != current.gyro_up_rad_s))
+        });
+        self.last_seen = Some(current);
+        // Pair gates only apply when both members advanced. Intermediate
+        // samples never make the committed pair stale at the producer.
+        if candidate && current.time_us.abs_diff(current.attitude_us) > 1000 {
+            return self.unavailable(Unavailable::NotCoincident);
+        }
+        if candidate
+            && (now - current.time_us > MAX_AGE_US || now - current.attitude_us > MAX_AGE_US)
+        {
+            return self.unavailable(Unavailable::Stale);
+        }
+        if !current.planar {
+            return self.unavailable(Unavailable::NonPlanar);
+        }
+        if changed_repeat {
+            return self.unavailable(Unavailable::ChangedRepeatedSample);
+        }
         let Some(previous) = self.previous else {
             self.previous = Some(current);
             self.origin_us = current.time_us;
+            self.origin_attitude_us = current.attitude_us;
             return MotionObservation::Baseline {
                 sample_us: current.time_us,
             };
         };
-        if current.time_us == previous.time_us {
-            return if current == previous {
-                MotionObservation::NoNewSample
-            } else {
-                self.unavailable(Unavailable::ChangedRepeatedSample)
-            };
-        }
-        let Some(dt_us) = current.time_us.checked_sub(previous.time_us) else {
+        if now - previous.time_us > MAX_INTERVAL_US || now - previous.attitude_us > MAX_INTERVAL_US
+        {
             return self.unavailable(Unavailable::Gap);
-        };
-        if dt_us > MAX_INTERVAL_US {
+        }
+        if !candidate {
+            return MotionObservation::NoNewSample;
+        }
+        let dt_us = current.time_us - previous.time_us;
+        if dt_us > MAX_INTERVAL_US || current.attitude_us - previous.attitude_us > MAX_INTERVAL_US {
             return self.unavailable(Unavailable::Gap);
         }
         // Each side must have emitted no more than ceil(rate * interval).
@@ -212,8 +257,9 @@ impl MotionPreview {
         // the largest admitted signed counters and configured rate.
         let deltas: [i64; 2] = std::array::from_fn(|i| current.counts[i] - previous.counts[i]);
         for (i, delta) in deltas.iter().enumerate() {
-            let maximum =
-                (u128::from(self.max_steps_per_s[i].get()) * u128::from(dt_us)).div_ceil(1_000_000);
+            let maximum = (u128::from(self.max_steps_per_s.expect("configured")[i].get())
+                * u128::from(dt_us + 1))
+            .div_ceil(1_000_000);
             if u128::from(delta.unsigned_abs()) > maximum {
                 return self.unavailable(Unavailable::StepRateExceeded);
             }
@@ -247,8 +293,11 @@ impl MotionPreview {
         let gyro = (previous.gyro_up_rad_s + current.gyro_up_rad_s) / 2.0;
         MotionObservation::Conditional(ConditionalMotion {
             origin_sample_us: self.origin_us,
+            origin_attitude_us: self.origin_attitude_us,
             previous_sample_us: previous.time_us,
+            previous_attitude_us: previous.attitude_us,
             sample_us: current.time_us,
+            attitude_us: current.attitude_us,
             left_arc_m: arc[0],
             right_arc_m: arc[1],
             forward_m_s: distance / dt,

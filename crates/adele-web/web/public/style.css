@@ -101,3 +101,7 @@ button[aria-pressed="true"] { border-color: var(--warn); color: var(--warn); }
 #attitude-canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 #attitude-canvas[hidden] { display: none; }
 #attitude-canvas.historical { opacity: .43; }
+
+#motion-path { width: 100%; height: 180px; display: block; }
+.motion-readouts { display: grid; grid-template-columns: repeat(auto-fit,minmax(160px,1fr)); gap: 8px; }
+.motion-readouts dd { margin: 0; font-variant-numeric: tabular-nums; }

@@ -1,5 +1,5 @@
 import { HostTime } from "./clock";
-import { type Frame, type TimedFrame, type Wheels, decodeTimed } from "./state";
+import { type Frame, type TimedFrame, type Wheels, type Motion, motionTimes, decodeTimed } from "./state";
 
 export const SOURCE_MAX_AGE_US = 7000;
 export const LIVENESS_MS = 500;
@@ -47,10 +47,13 @@ export type View = {
     acquisition: OptionalStatus;
     wheels: OptionalStatus;
     progressed: boolean;
+    motion?: Motion;
 };
 
 export class Receiver {
     readonly clock = new HostTime();
+    constructor(private readonly version: 1 | 2 = 1) {}
+    private highestSegment: number | null = null;
     private connected = false;
     private openedAt = 0;
     private packet: TimedFrame | null = null;
@@ -77,6 +80,7 @@ export class Receiver {
         this.wheel = blankBlock();
         this.wheelGeometry = null;
         this.wheelSuspended = false;
+        this.highestSegment = null;
         this.clock.reset();
     }
 
@@ -95,7 +99,7 @@ export class Receiver {
         try {
             if (typeof text !== "string") throw Error("non-text message");
             if (!Number.isFinite(now) || now < (this.lastArrival ?? this.openedAt)) throw Error("arrival clock");
-            const next = decodeTimed(text);
+            const next = decodeTimed(text, this.version);
             const f = next.state;
             const prev = this.packet?.state;
             const newEpoch = !prev || f.stream_id !== prev.stream_id;
@@ -120,6 +124,21 @@ export class Receiver {
                 }
             }
 
+            const m = next.motion, oldMotion = this.packet?.motion;
+            if (!newEpoch && m && oldMotion) {
+                if (!equal(m.max_steps_per_s, oldMotion.max_steps_per_s)) throw Error("motion configuration changed");
+                if (prev?.run_state === "ended" && !equal(m,oldMotion)) throw Error("changed terminal motion");
+                if (m.status !== "unavailable") {
+                    if (this.highestSegment !== null && m.segment_id < this.highestSegment) throw Error("motion segment regression");
+                    if (oldMotion.status !== "unavailable" && m.segment_id === oldMotion.segment_id) {
+                        const [w,a] = motionTimes(m), [ow,oa] = motionTimes(oldMotion);
+                        if (m.origin_wheel_us !== oldMotion.origin_wheel_us || m.origin_attitude_us !== oldMotion.origin_attitude_us
+                            || w < ow || a < oa || ((w === ow || a === oa) && !equal(m,oldMotion))) throw Error("motion order");
+                    } else if (oldMotion.status === "unavailable" && f.source_kind !== "replay"
+                        && this.highestSegment !== null && m.segment_id <= this.highestSegment) throw Error("motion segment reused");
+                }
+            }
+
             // Commit only after all rejecting checks above.
             if (newEpoch) {
                 if (prev) this.retired.add(prev.stream_id);
@@ -127,6 +146,7 @@ export class Receiver {
                 this.wheel = blankBlock();
                 this.wheelGeometry = null;
                 this.wheelSuspended = false;
+                this.highestSegment = null;
                 this.progressed = false;
                 this.lastProgress = f.run_state === "running" ? now : null;
             } else if (f.run_state === "running" && prev) {
@@ -149,6 +169,7 @@ export class Receiver {
                 this.wheelGeometry = g;
             }
             if (this.wheelSuspended && f.wheels) this.wheel.status = "geometry_changed";
+            if (m && m.status !== "unavailable") this.highestSegment = m.segment_id;
             this.packet = next;
             this.lastArrival = now;
             this.error = null;
@@ -187,6 +208,7 @@ export class Receiver {
             frame: f, error: this.error, sourceAgeUs: sourceAge, delayMs: delay,
             arrivalAgeMs: arrival, progressAgeMs: progress,
             acquisition: this.raw.status, wheels: this.wheel.status, progressed: this.progressed,
+            ...(this.packet?.motion ? {motion: this.packet.motion} : {}),
         };
     }
 }

@@ -1,23 +1,17 @@
 //! GUI-02 host. The UI and simulator commands are later stages.
-use adele_web::state;
 use adele_web::transport::{serve, Hub};
+use adele_web::{motion, state};
 use balance_sim::closed_loop::{trial, Fixture};
 use balance_sim::control_adapter::CommittedObservation;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Read};
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const PERIOD_NS: u64 = 16_666_667;
-
-fn emit(hub: &Hub, frame: &mut Value, sequence: &mut u64) -> Result<(), &'static str> {
-    frame["sequence"] = json!(*sequence);
-    hub.publish(frame.clone())?;
-    *sequence += 1;
-    Ok(())
-}
 
 fn simulation(hub: Hub, fixture: Fixture) {
     let last = Arc::new(Mutex::new(None::<Value>));
@@ -25,6 +19,11 @@ fn simulation(hub: Hub, fixture: Fixture) {
     let destination = hub.clone();
     let wall = Instant::now();
     let mut previous_transition = None;
+    let mut previous_observation = None;
+    let rates = (fixture == Fixture::DynamicF6)
+        .then(|| [NonZeroU64::new(balance_sim::closed_loop::MAX_STEPS_S as u64).unwrap(); 2]);
+    let mut motion = motion::MotionProducer::new(rates).expect("fixture rates");
+    let mut source_sequence = 0_u64;
     let mut next_ns = 0;
     let mut sequence = 0;
     let mut failed = false;
@@ -44,7 +43,23 @@ fn simulation(hub: Hub, fixture: Fixture) {
             sample.attitude.reference_ready,
             sample.attitude.gyro_only_budget_available,
         );
-        if Some(key) == previous_transition && sample.time_ns < next_ns {
+        let publish = Some(key) != previous_transition || sample.time_ns >= next_ns;
+        let observed = (key, sample.attitude.sample_time, sample.wheels);
+        if !publish && Some(observed) == previous_observation {
+            return;
+        }
+        previous_observation = Some(observed);
+        let mut frame = state::project(sample);
+        frame["sequence"] = json!(source_sequence);
+        source_sequence += 1;
+        let estimate = match motion.observe(&frame) {
+            Ok(m) => m,
+            Err(error) => {
+                eprintln!("motion rejected: {error}");
+                return;
+            }
+        };
+        if !publish {
             return;
         }
         let target = wall + Duration::from_nanos(sample.time_ns);
@@ -53,11 +68,12 @@ fn simulation(hub: Hub, fixture: Fixture) {
         }
         next_ns = sample.time_ns.saturating_add(PERIOD_NS);
         previous_transition = Some(key);
-        let mut frame = state::project(sample);
-        if let Err(error) = emit(&destination, &mut frame, &mut sequence) {
+        frame["sequence"] = json!(sequence);
+        if let Err(error) = destination.publish_motion(frame.clone(), estimate) {
             eprintln!("telemetry rejected: {error}");
             failed = true;
         } else if let Ok(mut saved) = out.lock() {
+            sequence += 1;
             *saved = Some(frame);
         }
     });
@@ -65,7 +81,7 @@ fn simulation(hub: Hub, fixture: Fixture) {
     let Some(mut frame) = last.lock().ok().and_then(|mut v| v.take()) else {
         return;
     };
-    let mut sequence = frame["sequence"].as_u64().unwrap_or(0) + 1;
+    let sequence = frame["sequence"].as_u64().unwrap_or(0) + 1;
     if let Err(error) = outcome {
         eprintln!("simulation stopped: {error}");
         if frame["run_state"] != "ended" {
@@ -74,7 +90,12 @@ fn simulation(hub: Hub, fixture: Fixture) {
             if frame["operation"]["state"] != "inhibited" {
                 frame["operation"] = json!({"state":"unknown","stop_reason":null});
             }
-            let _ = emit(&hub, &mut frame, &mut sequence);
+            frame["sequence"] = json!(sequence);
+            let mut m = motion::unconfigured(&frame);
+            if let Some(r) = rates {
+                m["max_steps_per_s"] = json!({"left":r[0].get(),"right":r[1].get()});
+            }
+            let _ = hub.publish_motion(frame, m);
         }
     }
 }

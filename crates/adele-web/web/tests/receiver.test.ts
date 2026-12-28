@@ -541,3 +541,27 @@ test("GUI-06 observation readout preserves raw sensor axes, signed counts and so
     assert.equal(historical.wheelLeft, d.wheelLeft);
     assert.equal(historical.accelValues, d.accelValues);
 });
+
+test("v2 full motion state survives retention and rejects wrong versions", () => {
+    const f = frame();
+    f.operation = {state:"armed",stop_reason:null};
+    f.wheels = {sample_time_us:f.attitude.sample_time_us!,left:{emitted_steps:0,radius_um:50000,steps_per_revolution:3200},
+        right:{emitted_steps:0,radius_um:50000,steps_per_revolution:3200},track_width_um:250000};
+    f.time_us = f.attitude.sample_time_us!;
+    f.sequence=0;
+    const m = {status:"baseline", segment_id:0,max_steps_per_s:{left:15000,right:15000},
+        origin_wheel_us:f.time_us,origin_attitude_us:f.time_us};
+    const packet=()=>JSON.stringify({transport_version:2,clock_id:"h1",published_us:0,state:{...f,version:2,motion:m}});
+    assert.deepEqual(JSON.parse(JSON.stringify(decodeTimed(packet(),2).motion)),m);
+    assert.throws(()=>decodeTimed(packet(),1));
+    const r=new Receiver(2);
+    r.open(0);
+    r.clock.observe({clock_id:"h1",host_time_us:0},0,0);
+    assert(r.receive(packet(),0));
+    advance(f,7001);
+    assert(r.receive(packet(),1));
+    assert.deepEqual(JSON.parse(JSON.stringify(r.view(1).motion)),m);
+    advance(f,93000);
+    assert.throws(()=>decodeTimed(packet(),2));
+    assert.throws(()=>decodeTimed(packet().replace('"status":"baseline"','"status":"invented"'),2));
+});

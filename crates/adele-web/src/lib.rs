@@ -3,3 +3,5 @@ pub mod state;
 pub mod transport;
 
 pub mod motion_preview;
+
+pub mod motion;
