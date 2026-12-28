@@ -4,6 +4,7 @@
 use crate::state::{Ingress, OptionalStatus};
 use serde_json::Value;
 use std::f64::consts::TAU;
+use std::num::NonZeroU64;
 
 const MAX_AGE_US: u64 = 7_000;
 // Proposed GUI-06a gates, not changes to the frozen v1 contract.
@@ -15,6 +16,7 @@ pub enum Unavailable {
     RejectedFrame,
     NotRunning,
     Inhibited,
+    NotArmed,
     WheelsUnavailable,
     AttitudeUnavailable,
     NotCoincident,
@@ -22,6 +24,7 @@ pub enum Unavailable {
     NonPlanar,
     ChangedRepeatedSample,
     Gap,
+    StepRateExceeded,
     // Outside the proposed short-interval planar integration domain.
     OutsideDomain,
 }
@@ -67,8 +70,10 @@ fn sample(v: &Value, wheels: OptionalStatus) -> Result<Sample, Unavailable> {
     if v["run_state"] != "running" {
         return Err(Unavailable::NotRunning);
     }
-    if v["operation"]["state"] == "inhibited" {
-        return Err(Unavailable::Inhibited);
+    match v["operation"]["state"].as_str() {
+        Some("armed") => {}
+        Some("inhibited") => return Err(Unavailable::Inhibited),
+        _ => return Err(Unavailable::NotArmed),
     }
     if wheels != OptionalStatus::Available {
         return Err(Unavailable::WheelsUnavailable);
@@ -126,8 +131,11 @@ fn sample(v: &Value, wheels: OptionalStatus) -> Result<Sample, Unavailable> {
 /// Owns an independent v1 ingress validator and a local estimate segment.
 /// Construct a fresh instance when selecting a different producer. No
 /// transport or browser time is used. Gaps never bridge segment coordinates.
-#[derive(Default)]
+/// The caller supplies the actual configured STEP emission ceilings, in
+/// pulses/s per side, not a demanded or measured average speed. Any change
+/// requires a new producer epoch and a fresh preview.
 pub struct MotionPreview {
+    max_steps_per_s: [NonZeroU64; 2],
     ingress: Ingress,
     epoch: Option<String>,
     previous: Option<Sample>,
@@ -138,6 +146,20 @@ pub struct MotionPreview {
 }
 
 impl MotionPreview {
+    /// Explicit nonzero limits: there is no invented default actuator rate.
+    pub fn new(max_steps_per_s: [NonZeroU64; 2]) -> Self {
+        Self {
+            max_steps_per_s,
+            ingress: Ingress::default(),
+            epoch: None,
+            previous: None,
+            origin_us: 0,
+            x: 0.0,
+            y: 0.0,
+            heading: 0.0,
+        }
+    }
+
     fn reset(&mut self) {
         self.previous = None;
         self.origin_us = 0;
@@ -184,13 +206,24 @@ impl MotionPreview {
         if dt_us > MAX_INTERVAL_US {
             return self.unavailable(Unavailable::Gap);
         }
+        // Each side must have emitted no more than ceil(rate * interval).
+        // The ceiling permits one quantized pulse at a fractional interval
+        // (unknown pulse phase). u128 keeps the comparison exact even for
+        // the largest admitted signed counters and configured rate.
+        let deltas: [i64; 2] = std::array::from_fn(|i| current.counts[i] - previous.counts[i]);
+        for (i, delta) in deltas.iter().enumerate() {
+            let maximum =
+                (u128::from(self.max_steps_per_s[i].get()) * u128::from(dt_us)).div_ceil(1_000_000);
+            if u128::from(delta.unsigned_abs()) > maximum {
+                return self.unavailable(Unavailable::StepRateExceeded);
+            }
+        }
         let dt = dt_us as f64 * 1e-6;
         let delta_pitch = current.pitch_rad - previous.pitch_rad;
         // Exact signed delta before float conversion: counters are int53,
         // so their difference fits i64 even across opposite extremes.
         let arc: [f64; 2] = std::array::from_fn(|i| {
-            let delta = current.counts[i] - previous.counts[i];
-            current.radius_m[i] * (TAU * delta as f64 / current.pulses[i] as f64 + delta_pitch)
+            current.radius_m[i] * (TAU * deltas[i] as f64 / current.pulses[i] as f64 + delta_pitch)
         });
         let distance = (arc[0] + arc[1]) / 2.0;
         let yaw = (arc[1] - arc[0]) / current.track_m;

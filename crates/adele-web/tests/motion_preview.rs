@@ -1,6 +1,11 @@
 use adele_web::motion_preview::{ConditionalMotion, MotionObservation, MotionPreview, Unavailable};
 use serde_json::{json, Value};
 use std::f64::consts::TAU;
+use std::num::NonZeroU64;
+
+fn preview() -> MotionPreview {
+    MotionPreview::new([NonZeroU64::new(10_000).unwrap(); 2])
+}
 
 fn frame(seq: u64, time: u64, counts: [i64; 2], pitch: i64) -> Value {
     let theta = (pitch as f64 / 1000.0).to_radians();
@@ -39,7 +44,7 @@ fn baseline(p: &mut MotionPreview, f: &Value) {
 
 #[test]
 fn signed_exact_deltas_and_reverse() {
-    let mut p = MotionPreview::default();
+    let mut p = preview();
     let n = 9_007_199_254_740_990;
     baseline(&mut p, &frame(0, 100_000, [n, -n], 0));
     let m = conditional(p.observe(&frame(1, 150_000, [n + 1, -n + 1], 0)));
@@ -58,13 +63,13 @@ fn signed_exact_deltas_and_reverse() {
 
 #[test]
 fn tilt_corrects_relative_rotation_and_turn_uses_configured_geometry() {
-    let mut p = MotionPreview::default();
+    let mut p = preview();
     baseline(&mut p, &frame(0, 100_000, [0, 0], 0));
     let m = conditional(p.observe(&frame(1, 150_000, [-100, -100], 10000)));
     near(m.x_m, 0.0);
     let m = conditional(p.observe(&frame(2, 200_000, [-100, -100], 15000)));
     near(m.x_m, 0.045 * 5_f64.to_radians());
-    let mut p = MotionPreview::default();
+    let mut p = preview();
     let mut a = frame(0, 100_000, [0, 0], 0);
     a["wheels"]["right"]["radius_um"] = json!(50000);
     a["attitude"]["corrected_gyro_mdeg_s"] = json!([0, 0, 10000]);
@@ -87,7 +92,7 @@ fn tilt_corrects_relative_rotation_and_turn_uses_configured_geometry() {
 
 #[test]
 fn loss_and_repetition_never_bridge_segments() {
-    let mut p = MotionPreview::default();
+    let mut p = preview();
     baseline(&mut p, &frame(0, 100_000, [0, 0], 0));
     assert_eq!(
         p.observe(&frame(1, 100_000, [0, 0], 0)),
@@ -132,7 +137,7 @@ fn loss_and_repetition_never_bridge_segments() {
 fn unsupported_conditions_are_explicit() {
     let check = |f: Value, reason| {
         assert_eq!(
-            MotionPreview::default().observe(&f),
+            preview().observe(&f),
             MotionObservation::Unavailable(reason)
         )
     };
@@ -149,10 +154,14 @@ fn unsupported_conditions_are_explicit() {
     f["attitude"]["reference_ready"] = json!(false);
     check(f, Unavailable::AttitudeUnavailable);
     check(frame(0, 100_000, [0, 0], 31000), Unavailable::NonPlanar);
-    let mut p = MotionPreview::default();
-    baseline(&mut p, &frame(0, 100_000, [0, 0], 0));
+    let mut p = preview();
+    let mut a = frame(0, 100_000, [0, 0], 0);
+    a["wheels"]["track_width_um"] = json!(1000);
+    baseline(&mut p, &a);
+    let mut b = frame(1, 150_000, [0, 100], 0);
+    b["wheels"]["track_width_um"] = json!(1000);
     assert_eq!(
-        p.observe(&frame(1, 150_000, [0, 100000], 0)),
+        p.observe(&b),
         MotionObservation::Unavailable(Unavailable::OutsideDomain)
     );
 }
@@ -160,7 +169,7 @@ fn unsupported_conditions_are_explicit() {
 #[test]
 fn source_kind_has_no_effect_on_estimate() {
     let results = ["simulated", "real", "replay"].map(|kind| {
-        let mut p = MotionPreview::default();
+        let mut p = preview();
         let mut a = frame(0, 100_000, [0, 0], 0);
         let mut b = frame(1, 150_000, [5, 6], 0);
         a["source_kind"] = json!(kind);
@@ -170,4 +179,142 @@ fn source_kind_has_no_effect_on_estimate() {
     });
     assert_eq!(results[0], results[1]);
     assert_eq!(results[0], results[2]);
+}
+
+#[test]
+fn disarmed_unknown_and_paused_clear_motion_segment() {
+    for (field, value, reason) in [
+        (
+            "operation",
+            json!({"state":"disarmed","stop_reason":null}),
+            Unavailable::NotArmed,
+        ),
+        (
+            "operation",
+            json!({"state":"unknown","stop_reason":null}),
+            Unavailable::NotArmed,
+        ),
+        ("run_state", json!("paused"), Unavailable::NotRunning),
+        (
+            "operation",
+            json!({"state":"inhibited","stop_reason":"watchdog"}),
+            Unavailable::Inhibited,
+        ),
+    ] {
+        let mut p = preview();
+        baseline(&mut p, &frame(0, 100_000, [0, 0], 0));
+        conditional(p.observe(&frame(1, 150_000, [10, 10], 0)));
+        let mut stopped = frame(2, 200_000, [20, 20], 0);
+        stopped[field] = value;
+        assert_eq!(p.observe(&stopped), MotionObservation::Unavailable(reason));
+        baseline(&mut p, &frame(3, 250_000, [300, 300], 0));
+        let m = conditional(p.observe(&frame(4, 300_000, [301, 301], 0)));
+        near(m.x_m, 0.045 * TAU / 3600.0);
+        assert_eq!(m.origin_sample_us, 250_000);
+    }
+}
+
+#[test]
+fn step_rate_bound_independent_per_side_and_direction() {
+    for side in 0..2 {
+        for sign in [-1, 1] {
+            for dt in [50_u64, 100, 101, 50_000] {
+                let rates = [10_000_u64, 20_000];
+                let limit = (rates[side] * dt).div_ceil(1_000_000) as i64;
+                for extra in [0, 1] {
+                    let mut p = MotionPreview::new(rates.map(|r| NonZeroU64::new(r).unwrap()));
+                    baseline(&mut p, &frame(0, 100_000, [0, 0], 0));
+                    let mut counts = [0, 0];
+                    counts[side] = sign * (limit + extra);
+                    let got = p.observe(&frame(1, 100_000 + dt, counts, 0));
+                    if extra == 0 {
+                        conditional(got);
+                    } else {
+                        assert_eq!(
+                            got,
+                            MotionObservation::Unavailable(Unavailable::StepRateExceeded)
+                        );
+                        baseline(&mut p, &frame(2, 200_000, counts, 0));
+                        let m = conditional(p.observe(&frame(3, 250_000, counts, 0)));
+                        near(m.x_m, 0.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn simultaneous_counter_reset_and_extreme_jump_are_rejected() {
+    for initial in [
+        [125_000, 125_000],
+        [-125_000, -125_000],
+        [9_007_199_254_740_991, -9_007_199_254_740_991],
+    ] {
+        let mut p = preview();
+        baseline(&mut p, &frame(0, 100_000, initial, 0));
+        assert_eq!(
+            p.observe(&frame(1, 150_000, [0, 0], 0)),
+            MotionObservation::Unavailable(Unavailable::StepRateExceeded)
+        );
+        baseline(&mut p, &frame(2, 200_000, [0, 0], 0));
+        let m = conditional(p.observe(&frame(3, 250_000, [1, 1], 0)));
+        near(m.x_m, 0.045 * TAU / 3600.0);
+    }
+}
+
+#[test]
+fn roll_and_inversion_reject_only_outside_domain() {
+    let q = (1_u64 << 30) as f64;
+    for (angle, usable) in [
+        (0.99_f64, true),
+        (-0.99, true),
+        (1.01, false),
+        (-1.01, false),
+        (180.0, false),
+    ] {
+        let mut f = frame(0, 100_000, [0, 0], 0);
+        let a = angle.to_radians();
+        f["attitude"]["up_q30"] = json!([
+            0,
+            (q * a.sin()).round() as i64,
+            (q * a.cos()).round() as i64
+        ]);
+        f["attitude"]["upright_hemisphere"] = json!(a.cos() > 0.0);
+        let mut p = preview();
+        if usable {
+            baseline(&mut p, &f);
+        } else {
+            assert_eq!(
+                p.observe(&f),
+                MotionObservation::Unavailable(Unavailable::NonPlanar)
+            );
+        }
+    }
+}
+
+#[test]
+fn heading_accumulates_across_full_turns_with_both_signs() {
+    for sign in [-1, 1] {
+        let mut p = preview();
+        baseline(&mut p, &frame(0, 100_000, [0, 0], 0));
+        let mut result = None;
+        for i in 1..=240_i64 {
+            let counts = [-sign * i * 500, sign * i * 500];
+            result = Some(conditional(p.observe(&frame(
+                i as u64,
+                100_000 + i as u64 * 50_000,
+                counts,
+                0,
+            ))));
+        }
+        let m = result.unwrap();
+        near(
+            m.relative_heading_rad,
+            sign as f64 * 240.0 * (2.0 * 500.0 * TAU * 0.045 / 3600.0 / 0.227),
+        );
+        assert!(m.relative_heading_rad.abs() > TAU);
+        near(m.x_m, 0.0);
+        near(m.y_m, 0.0);
+    }
 }
