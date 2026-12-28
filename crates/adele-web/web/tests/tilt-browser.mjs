@@ -95,8 +95,14 @@ try {
     await page.waitForTimeout(300);
     await wait("Live tilt");
     assert.notDeepEqual(await canvas.screenshot(), tilted, "inverted model remains rendered");
+    // Hide the rate chart without hiding the 3D view. Its readout must
+    // continue to follow source provenance even when its canvas is culled.
+    await page.locator("#chart-rate").evaluate(node => { node.style.display = "none"; });
+    await page.waitForFunction(() => document.getElementById("plot-state-rate")?.textContent?.includes("Current at capture"));
     running = false;
     await wait("Historical tilt");
+    await page.waitForFunction(() => document.getElementById("plot-state-rate")?.textContent?.includes("Historical"));
+    await page.locator("#chart-rate").evaluate(node => { node.style.display = ""; });
     assert.equal(await canvas.getAttribute("class"), "historical");
     const sample = await page.locator("#attitude-model-time").textContent();
     await page.waitForTimeout(150);
@@ -107,7 +113,7 @@ try {
     await wait("Unavailable");
     assert.equal(await page.locator("#attitude-model-time").textContent(), "No drawable sample");
     assert.deepEqual(errors, []);
-    console.log("Tilt browser: live combined/inverted attitude, frozen historical pose, epoch reset");
+    console.log("Tilt browser: live combined/inverted attitude, historical pose and offscreen plot label, epoch reset");
 } finally {
     clearInterval(timer);
     await browser?.close();

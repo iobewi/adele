@@ -94,8 +94,23 @@ function draw(name: PlotName, points: PlotPoint[], now: number) {
         ctx.fillStyle = "#9cabb8"; ctx.textAlign = "center";
         ctx.fillText("No usable samples in this window", (left+right)/2, (top+bottom)/2);
     }
+}
+
+function updateLabel(name: PlotName, points: PlotPoint[], now: number) {
     const status = el("plot-state-" + name);
-    const last = lastIndex > first ? points[lastIndex - 1] : undefined;
+    const spec = titles[name], start = now - windowSeconds * 1e6;
+    // The series is chronological. Determine readout provenance even
+    // when the canvas is offscreen, without scanning the whole window.
+    let i = points.length - 1;
+    while (i >= 0 && points[i].time > now) i--;
+    const last = i >= 0 && points[i].time >= start ? points[i] : undefined;
+    let hasValues = false;
+    for (; i >= 0 && points[i].time >= start; i--) {
+        if (points[i].values.some(v => v !== null && Number.isFinite(v))) {
+            hasValues = true;
+            break;
+        }
+    }
     const v = lastView, f = v?.frame;
     const context = v !== null && currentObservationContext(v);
     const raw = f?.acquisition;
@@ -111,15 +126,23 @@ function draw(name: PlotName, points: PlotPoint[], now: number) {
         else current = context && last.time === f.time_us;
     }
     const label = frozen ? "Frozen" : current ? "Current at capture" : "Historical";
-    status.textContent = last && hasValues
+    const text = last && hasValues
         ? "Last recorded · " + label + " · " + last.values.map((v,i) => spec.labels[i] + " " + (v === null ? "—" : Number(v.toPrecision(4)) + " " + spec.unit)).join("  ·  ")
         : "No samples";
+    if (status.textContent !== text) status.textContent = text;
+}
+
+function updateLabels() {
+    const now = frozen?.now ?? history.now;
+    for (const name of plotNames)
+        updateLabel(name, frozen?.series[name] ?? history.series[name].points, now);
 }
 
 function render() {
-    const source = frozen ?? { now: history.now,
-        series: Object.fromEntries(plotNames.map(n => [n, history.series[n].points])) as Snapshot["series"] };
-    for (const name of visibleCharts) draw(name, source.series[name], source.now);
+    const now = frozen?.now ?? history.now;
+    for (const name of visibleCharts)
+        draw(name, frozen?.series[name] ?? history.series[name].points, now);
+    updateLabels();
 }
 
 function setFreeze(value: boolean) {
@@ -131,10 +154,18 @@ function setFreeze(value: boolean) {
 
 export function updateDashboard(view: View) {
     const previousEpoch = history.epoch;
+    const previous = lastView;
     history.record(view);
-    if (frozen && history.epoch !== previousEpoch) setFreeze(false);
     lastView = view;
+    if (frozen && history.epoch !== previousEpoch) setFreeze(false);
     const context = currentObservationContext(view);
+    // Refresh on validity transitions immediately. Ordinary numeric
+    // readouts follow the 10 Hz refresh, even if no canvas is visible.
+    if (!previous || previousEpoch !== history.epoch
+        || previous.status !== view.status || previous.live !== view.live
+        || previous.acquisition !== view.acquisition || previous.wheels !== view.wheels
+        || currentObservationContext(previous) !== context)
+        updateLabels();
     el("plot-provenance").textContent = frozen ? "Frozen chart snapshot · historical data"
         : context ? "Source time · recorded observations (gaps are not interpolated)"
             : "Historical chart data · waiting for usable telemetry";

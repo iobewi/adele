@@ -12,6 +12,7 @@ dependencies = [
  "balance-sim",
  "futures-util",
  "jsonschema",
+ "libc",
  "serde",
  "serde_json",
  "tokio",

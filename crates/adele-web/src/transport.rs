@@ -22,7 +22,28 @@ const HEARTBEAT_PERIOD: Duration = Duration::from_millis(200);
 const TIMED_PROTOCOL: &str = "adele-timed-v1";
 const TIMED_MAX: usize = MAX_MESSAGE + 512;
 
+// The Linux adjusted monotonic clock can be slewed by time discipline
+// (observed under WSL). Use the raw kernel clock for transport stamps only.
+#[cfg(target_os = "linux")]
+fn raw_time() -> Result<Duration, &'static str> {
+    let mut stamp = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: stamp is valid writable storage for clock_gettime.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, &mut stamp) } != 0 {
+        return Err("raw host clock unavailable");
+    }
+    if stamp.tv_sec < 0 || !(0..1_000_000_000).contains(&stamp.tv_nsec) {
+        return Err("invalid raw host clock");
+    }
+    Ok(Duration::new(stamp.tv_sec as u64, stamp.tv_nsec as u32))
+}
+
 struct HostClock {
+    #[cfg(target_os = "linux")]
+    origin: Duration,
+    #[cfg(not(target_os = "linux"))]
     origin: std::time::Instant,
     id: String,
 }
@@ -36,13 +57,30 @@ impl HostClock {
             .unwrap_or_default()
             .as_nanos();
         Self {
+            // Fail explicitly at startup rather than silently mixing clocks
+            // under the same clock_id.
+            #[cfg(target_os = "linux")]
+            origin: raw_time().expect("CLOCK_MONOTONIC_RAW required on Linux"),
+            #[cfg(not(target_os = "linux"))]
             origin: std::time::Instant::now(),
             id: format!("h_{}_{start}_{serial}", std::process::id()),
         }
     }
 
-    fn now_us(&self) -> u64 {
-        self.origin.elapsed().as_micros().min(9_007_199_254_740_991) as u64
+    fn now_us(&self) -> Result<u64, &'static str> {
+        #[cfg(target_os = "linux")]
+        let elapsed = raw_time()?
+            .checked_sub(self.origin)
+            .ok_or("raw host clock regressed")?;
+        #[cfg(not(target_os = "linux"))]
+        let elapsed = std::time::Instant::now()
+            .checked_duration_since(self.origin)
+            .ok_or("host clock regressed")?;
+        let micros = elapsed.as_micros();
+        if micros > 9_007_199_254_740_991 {
+            return Err("host clock exhausted");
+        }
+        Ok(micros as u64)
     }
 }
 
@@ -85,7 +123,7 @@ impl Hub {
     /// same order. No socket operation occurs here.
     pub fn publish(&self, frame: Value) -> Result<(), &'static str> {
         let mut publication = self.publication.lock().map_err(|_| "ingress poisoned")?;
-        let published_us = self.clock.now_us();
+        let published_us = self.clock.now_us()?;
         publication.ingress.accept(&frame)?;
         publication.published_us = published_us;
         let _ = self.tx.send(Published {
@@ -123,7 +161,9 @@ impl Hub {
                 .filter(|v| v["run_state"] == "ended")
             {
                 let frame = frame.clone();
-                let published_us = self.clock.now_us();
+                let Ok(published_us) = self.clock.now_us() else {
+                    return;
+                };
                 publication.published_us = published_us;
                 let _ = self.tx.send(Published {
                     frame,
@@ -279,11 +319,14 @@ async fn clock(State(s): State<Server>, headers: HeaderMap) -> Response {
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let Ok(host_time_us) = s.hub.clock.now_us() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({
             "clock_id": s.hub.clock.id,
-            "host_time_us": s.hub.clock.now_us(),
+            "host_time_us": host_time_us,
         })),
     )
         .into_response()
@@ -411,6 +454,32 @@ async fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn host_clock_uses_raw_kernel_time() {
+        let reference = || {
+            let mut stamp = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: stamp is valid writable storage.
+            assert_eq!(
+                unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, &mut stamp) },
+                0
+            );
+            Duration::new(stamp.tv_sec as u64, stamp.tv_nsec as u32)
+        };
+        let before = reference();
+        let clock = HostClock::new();
+        let after = reference();
+        assert!((before..=after).contains(&clock.origin));
+        let before = reference();
+        let stamp = clock.now_us().unwrap() as u128;
+        let after = reference();
+        assert!((before - clock.origin).as_micros() <= stamp);
+        assert!(stamp <= (after - clock.origin).as_micros());
+    }
 
     #[tokio::test]
     async fn accepted_socket_disables_nagle() {

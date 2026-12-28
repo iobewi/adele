@@ -30,8 +30,11 @@ plane, not a physical ground/contact estimate.
 
 The rendering cache consumes only live receiver views, including degraded
 GyroOnly observations. During fault, delay, silence, pause, or end it
-retains the last drawable pose, visibly dimmed and dated. A new stream
-clears that cache. Before a drawable sample there is no robot pose.
+retains the last drawable pose, visibly dimmed and dated, **within the
+current receiver epoch**. After a silent connection triggers automatic
+reconnection (about 2 s), opening the replacement connection clears
+its old frame and therefore the pose cache. A new stream also clears
+that cache. Until a new live drawable sample there is no robot pose.
 Invalid frames and optional measurements do not update the pose. The
 WebGL availability indicator is independent of telemetry validity.
 A missing model or rendering context must not prevent use of the telemetry.
@@ -44,7 +47,10 @@ per CSS pixel avoids unnecessary high-DPI supersampling. Charts retain
 all their source-timestamped data, with gap and freeze semantics unchanged.
 Only visible charts are redrawn, at most 10 Hz during continuous updates,
 with no copied filter/value arrays. Returning to a visible chart refreshes
-it, including frozen charts. Sampling at transport cadence (60 Hz) is
+it, including frozen charts. The caption and its provenance are updated
+from retained samples independently of canvas visibility; validity
+transitions refresh immediately and ordinary readouts follow the 10 Hz
+cadence. Frozen captions continue to describe the frozen snapshot. Sampling at transport cadence (60 Hz) is
 explicitly marked; the plots are not control-loop tuning traces.
 
 ## Checks
@@ -92,8 +98,8 @@ For a source running longer than 60 s, use the existing trusted stdin
 ingress with a sustained synthetic stream, not fabricated production data
 or control commands. Also verify the actual F6 preview separately.
 
-No changes to SIM-00 components, Rust host source, GLB, contracts, receiver,
-clock or CI. GUI-06 and later milestones remain unengaged. Remaining
+The initial GUI-05 revision did not change SIM-00 components, Rust host
+source, GLB, contracts, receiver, clock or CI. GUI-06 and later milestones remain unengaged. Remaining
 historical observations and physical limitations are unchanged.
 
 ### Developer exploratory measurement
@@ -107,3 +113,47 @@ desktop target and cannot qualify it. Hardware GPU measurement is still
 required. The synthetic browser smoke passed; the Rust toolchain is
 unavailable in the developer environment, so host regression remains
 for CI and independent local qualification.
+
+## GUI-05-R1 — focused corrections
+
+- O-1: the pose cache behavior is unchanged; the text now explicitly
+  explains reconnection/epoch reset.
+- O-2: caption provenance no longer depends on drawing a visible chart.
+  The existing synthetic browser smoke now checks a hidden rate canvas
+  while source progress stops.
+- O-3: Linux (including WSL) now uses the kernel's CLOCK_MONOTONIC_RAW
+  for both publication stamps (including terminal heartbeats) and
+  /api/v1/clock. Claude's reference-machine diagnosis measured an
+  adjusted clock rate difference of 2.014% and a raw clock difference
+  of 0.001%; the external raw-clock workaround restored VALID according
+  to Lionel. This is recorded evidence about the workaround, not a
+  measurement of the R1 executable.
+
+The raw clock is selected at host startup; Linux startup fails explicitly
+if it cannot be read. A later read failure rejects new publications, skips
+terminal heartbeat publication or returns HTTP 503 for clock requests.
+There is no silent fallback to another clock under the same clock ID.
+Other platforms retain the native monotonic Instant source. The existing
+libc version in Cargo.lock is now a direct Linux-only adele-web dependency.
+The hardware/source time, simulation event calendar, Tokio timeouts,
+wire protocol, browser estimator and its 0.1% drift assumption and 100 ms
+display threshold remain unchanged. The RAW source is not proof of bounded
+relative drift on every machine; recheck the reference Windows/WSL pair.
+The underlying cause of WSL clock adjustment is not identified or fixed.
+
+The new Linux unit test brackets the host timestamp against kernel raw
+time; existing HTTP/WS and heartbeat tests check common clock identity and
+publication stamps. Run the usual short tests, differential browser smoke
+and the reference-machine GPU/clock check; no new CI campaign.
+
+Developer checks for R1: Rust 1.101.0, Rustfmt, 16 adele-web tests
+(debug), strict adele-web Clippy, release host build, 23 TypeScript tests,
+10 Python tests, and byte-reproducible assets passed. Browser-only smoke
+covers the offscreen caption transition. On local software Chromium, the
+real-host browser smoke was intermittent: the uninstrumented runs lost
+the connection during the F6 scenario; an instrumented replay of the
+same three scenarios passed and recorded temporary host-delay bounds of
+about 1.7 s while the browser was stalled. No timeout or validity limit
+has been relaxed. Repeat on the reference GPU, including the clock
+check without the external workaround. The R1 desktop performance
+verdict and cause of the intermittent local browser test remain open.
