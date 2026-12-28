@@ -208,8 +208,10 @@ check original pair times against current source time and existing
 transport/progress gates; a repeated estimate never extends its own
 freshness. Mark it historical if either current sample's age exceeds the
 approved freshness limit (initial proposal: 7 ms for the latest pair)
-or source/transport is no longer live. No fabricated zero, interpolation
-or client-side correction. Unavailable has priority over cached results.
+or source/transport is no longer live. Age alone does not invalidate
+the retained motion object; the 100 ms no-commitment rule in section 4
+bounds the wait for a new pair. No fabricated zero, interpolation or
+client-side correction. Unavailable has priority over cached results.
 
 ### 3. Coherent capture without exact microsecond equality
 
@@ -220,12 +222,17 @@ selects a coherent pair using a documented finite `max_pair_skew_us`
 (initial proposal: 1,000 us, to be approved and characterized against
 the real 416 Hz capture schedule). Both measurements must be nonfuture,
 at most 7,000 us old at pair commitment and within that configured skew.
-Reject out-of-order, changed repeated or expired observations. Both
-timestamps must strictly progress before a new pair is integrated;
-an unchanged member is not a new estimate. The producer may wait for a
-coherent pair, but stale, missing, invalid or out-of-domain observations
-must invalidate the current segment rather than bridge a gap. Each
-pair's interval in either clock timeline must be no more than 100 ms.
+Reject out-of-order and changed repeated observations. Both timestamps
+must strictly progress beyond the committed pair before a new pair is
+integrated; an unchanged member is not a new estimate. The skew and
+sample-age limits apply to candidate pairs, not to an intermediate
+event with only one advancing member or an already committed pair.
+Section 4 defines immediate invalidation and the maximum wait.
+Each pair's interval in either clock timeline must be no more than
+100 ms. Capture counters at the IMU event where possible, retaining
+their actual times, and select the newest coherent committed pair
+before each publication without changing the qualified event calendar
+or inventing data.
 
 Use the actual wheel-capture interval for STEP rate and forward speed;
 the pitch/gyro observations are from their explicitly distinguished IMU
@@ -320,33 +327,55 @@ unrounded difference; diagnostic only, never feedback or fusion.
 
 #### Closed reasons and precedence
 
-Evaluate the following top-to-bottom at the producer for each accepted
-source event; first applicable reason wins. Invalidate the active
-segment upon an unavailable result. The next eligible pair starts a
-new baseline; never integrate across the interruption.
+Evaluate the following top-to-bottom at the producer, considering only
+conditions applicable to the current event under the pairing rules below;
+first applicable reason wins. Invalidate the active segment upon an
+unavailable result. The next eligible pair starts a new baseline; never
+integrate across the interruption.
 
 | Priority | reason | Condition |
 | --- | --- | --- |
 | 1 | not_running | Paused or ended |
 | 2 | inhibited | Inhibited operation |
 | 3 | not_armed | Any other non-armed operation |
-| 4 | wheels_unavailable | Required wheel observation absent/unusable, including invalid ordering/future capture or geometry suspension |
+| 4 | wheels_unavailable | Required wheel observation absent/unusable, including invalid ordering/future capture or geometry suspension; age alone is not unavailability while waiting for a pair |
 | 5 | attitude_unavailable | Required accepted calibrated attitude absent, invalid/unready or unusable |
 | 6 | configuration_missing | Required motion rate configuration absent |
 | 7 | skew_exceeded | Absolute pair skew greater than 1,000 us |
 | 8 | stale | Either pair sample older than 7,000 us |
 | 9 | non_planar | Inverted, pitch beyond 30 degrees, lateral up component beyond sin(1 degree), or unavailable planar projection |
 | 10 | changed_repeated_sample | Previously observed data changed at unchanged sample time |
-| 11 | gap | Either interval exceeds 100,000 us, or accepted pair chronology cannot advance without a discontinuity |
+| 11 | gap | Either candidate-pair interval exceeds 100,000 us, accepted pair chronology cannot advance without a discontinuity, or source time advances more than 100,000 us beyond either timestamp of the last committed pair without a new commitment |
 | 12 | step_rate_exceeded | Either signed net increment exceeds its configured ceiling (see R1-O3) |
 | 13 | outside_domain | Turn exceeds 90 degrees per pair interval, or result cannot be represented safely |
 
 A genuinely repeated unchanged pair is not an error and does not
-recompute or refresh the result. If one unchanged member is still
-eligible but the other has advanced, wait for a new coherent pair
-without extending the previous result's freshness. Violations of
-conditions above invalidate instead of waiting. Track changed repeats
-even before pair commitment. A structurally or core-semantically
+recompute or refresh the result. Conditions 1-6, 9 and 10 are evaluated
+on every accepted source event; "unusable" in conditions 4-5 does not
+include mere age of an otherwise valid retained member. Conditions 7,
+8 and 11-13 (except the no-commitment deadline in 11) are evaluated
+only on a candidate pair, i.e. when both members are strictly newer
+than the committed pair (or on the first pair of a segment). Until such
+a pair exists, retain the committed motion object unchanged; its age
+alone does not invalidate it, and it becomes historical at the
+receiver under the 7,000 us rule. If source time advances more than
+100,000 us beyond either timestamp of the committed pair without a
+new commitment, publish unavailable/gap, respecting higher-priority
+applicable reasons. A candidate pair violating conditions 7, 8 or
+11-13 invalidates the segment immediately. Check the no-commitment
+deadline on every accepted event before committing another pair;
+100,000 us inclusive is allowed. Track changed repeats even before
+pair commitment.
+
+D-1 regression cases for GUI-06b: with a committed pair offset by
+200 us, a subsequent lone IMU event 2,404 us later must retain the
+segment, not raise skew_exceeded; a genuine two-new-member candidate
+outside the 1,000 us skew limit must be rejected. Holding a committed
+pair past 7,000 us makes it historical, not unavailable; at 100,001 us
+without a new commitment it becomes unavailable/gap, with no reset at
+100,000 us. Immediate inhibition, invalid data and changed repeats
+remain invalidating at intermediate events. No worker timing or host
+clock is used as source time. A structurally or core-semantically
 rejected input frame is **never published** as an accepted v2 frame:
 `RejectedFrame` is internal, not in the wire reason enum. Apply the
 existing rejected-frame/data_error handling and do not bridge the
@@ -405,9 +434,14 @@ uncertainty remains unbounded: no absolute heading, measured speed,
 global pose or measured wheel rotation is implied. A small wheel/gyro
 disagreement is not a slip detector.
 
-V-1 through V-11 are addressed in this draft; independent documentary
-review and explicit approval of the SIM-00 counter source and v2
-contract by Lionel remain necessary. No GUI-06b/GUI-07 work, hardware
+The independent documentary review of
+`d94d1912216c23f29d723e89c667d701a84dd074` found V-1 through V-11
+addressed, with D-1 (intermediate event versus new pair) remaining.
+Sections 2-4 now incorporate the reviewer's correction, including the
+100 ms no-commitment deadline. Verify D-1 with the targeted tests
+during GUI-06b; no separate executable requalification is required
+for this document-only change. Explicit approval of the SIM-00
+counter source and corrected v2 contract by Lionel remains necessary. No GUI-06b/GUI-07 work, hardware
 operation, gain change, new CI qualification campaign or merge is part
 of this document-only candidate. The qualified code on
 `62311164e1f664e9945b0417c7d19df345bf0600` remains unchanged.
