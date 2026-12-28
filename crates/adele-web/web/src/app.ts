@@ -83,8 +83,13 @@ function paint() {
     set("raw-accel", observations.accel);
     set("raw-gyro", observations.gyro);
     set("raw-time", observations.rawTime);
+    set("raw-accel-values", observations.accelValues);
+    set("raw-gyro-values", observations.gyroValues);
     set("wheels", observations.wheels);
     set("wheels-time", observations.wheelsTime);
+    set("wheel-left", observations.wheelLeft);
+    set("wheel-right", observations.wheelRight);
+    set("wheel-track", observations.wheelTrack);
     byId("error").hidden = view.error === null;
     set("error", view.error ?? "");
     updateReconnect(view);

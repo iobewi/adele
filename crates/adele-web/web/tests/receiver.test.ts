@@ -511,3 +511,33 @@ test("3D pose follows only live receiver observations, freezes on fault, clears 
     state.update(view);
     assert(state.pose); assert(state.live);
 });
+
+test("GUI-06 observation readout preserves raw sensor axes, signed counts and source geometry", () => {
+    const r = fresh(), f = frame();
+    f.acquisition = { sample_time_us: f.time_us,
+        specific_force_ug: { status: "available", value: [-500000, 1250000, 1000000] },
+        angular_velocity_mdeg_s: { status: "available", value: [1500, -2500, 0] } };
+    f.wheels = { sample_time_us: f.time_us, track_width_um: 227000,
+        left: { emitted_steps: -9007199254740991, radius_um: 45000, steps_per_revolution: 3200 },
+        right: { emitted_steps: 9007199254740990, radius_um: 46000, steps_per_revolution: 1600 } };
+    live(r, f);
+    const v = r.view(1), d = describeObservations(v);
+    assert.equal(d.accelValues, "X -0.500 · Y 1.250 · Z 1.000");
+    assert.equal(d.gyroValues, "X 1.500 · Y -2.500 · Z 0.000");
+    assert.equal(d.wheelLeft, "-9007199254740991 STEP · r 45 mm · 3200 STEP/rev");
+    assert.equal(d.wheelRight, "9007199254740990 STEP · r 46 mm · 1600 STEP/rev");
+    assert.equal(d.wheelTrack, "227 mm");
+    for (const status of ["stale", "out_of_sequence", "unavailable"] as const) {
+        const unreadable = describeObservations({ ...v, acquisition: status, wheels: status });
+        assert.equal(unreadable.accelValues, "—"); assert.equal(unreadable.gyroValues, "—");
+        assert.equal(unreadable.wheelLeft, "—"); assert.equal(unreadable.wheelRight, "—");
+        assert.equal(unreadable.wheelTrack, "—");
+    }
+    const changed = describeObservations({ ...v, wheels: "geometry_changed" });
+    assert.equal(changed.wheelTrack, "—");
+    assert.equal(changed.accelValues, d.accelValues);
+    const historical = describeObservations({ ...v, connected: false, live: false });
+    assert.equal(historical.wheels, "Historical");
+    assert.equal(historical.wheelLeft, d.wheelLeft);
+    assert.equal(historical.accelValues, d.accelValues);
+});

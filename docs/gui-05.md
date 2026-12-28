@@ -157,3 +157,12 @@ about 1.7 s while the browser was stalled. No timeout or validity limit
 has been relaxed. Repeat on the reference GPU, including the clock
 check without the external workaround. The R1 desktop performance
 verdict and cause of the intermittent local browser test remain open.
+
+## Closure — GUI-05-R1
+
+Independent qualification on `b1aac60d7e0db0800a992fb7a37360e92c424eb5`
+returned PASS on Q01–Q10 after the reference-machine performance test.
+Lionel accepted closure. GUI-05 O-1, O-2 and O-3, POC O-1 and O-3, and
+GUI-03 O-2 are closed. Native Windows compilation remains unverified;
+the underlying WSL clock adjustment is not corrected by this project.
+The next candidate is described in [GUI-06a](gui-06a.md).

@@ -35,6 +35,17 @@ export function describeObservations(view: View) {
         return (t / 1000).toFixed(3) + " ms · age at capture "
             + (age < 0 ? "unknown (future sample)" : (age / 1000).toFixed(3) + " ms");
     };
+    const axes = (m: Measurement | undefined, divisor: number) => {
+        if (view.acquisition !== "available" || m?.status !== "available" || m.value === null)
+            return "—";
+        return m.value.map((value, i) => ["X", "Y", "Z"][i] + " " + (value / divisor).toFixed(3)).join(" · ");
+    };
+    const usableWheels = view.wheels === "available" ? wheels : null;
+    const wheel = (side: "left" | "right") => {
+        const w = usableWheels?.[side];
+        return w ? String(w.emitted_steps) + " STEP · r " + String(w.radius_um / 1000)
+            + " mm · " + String(w.steps_per_revolution) + " STEP/rev" : "—";
+    };
     const count = raw ? [raw.specific_force_ug, raw.angular_velocity_mdeg_s]
         .filter(m => m.status === "available").length : 0;
     return {
@@ -44,5 +55,11 @@ export function describeObservations(view: View) {
         rawTime: timestamp(raw?.sample_time_us),
         wheels: provenance(view.wheels),
         wheelsTime: timestamp(wheels?.sample_time_us),
+        accelValues: axes(raw?.specific_force_ug, 1_000_000),
+        gyroValues: axes(raw?.angular_velocity_mdeg_s, 1000),
+        wheelLeft: wheel("left"),
+        wheelRight: wheel("right"),
+        wheelTrack: usableWheels ? String(usableWheels.track_width_um / 1000) + " mm" : "—",
+
     };
 }

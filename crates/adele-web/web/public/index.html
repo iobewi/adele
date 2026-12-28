@@ -74,12 +74,18 @@
         <h3>Optional observations</h3>
         <dl>
             <div><dt>Raw IMU</dt><dd id="raw">Unavailable</dd></div>
-            <div><dt>Acceleration</dt><dd id="raw-accel">Unavailable</dd></div>
+            <div><dt>Specific force</dt><dd id="raw-accel">Unavailable</dd></div>
+            <div><dt>Sensor X/Y/Z (g)</dt><dd id="raw-accel-values">—</dd></div>
             <div><dt>Gyroscope</dt><dd id="raw-gyro">Unavailable</dd></div>
+            <div><dt>Sensor X/Y/Z (°/s)</dt><dd id="raw-gyro-values">—</dd></div>
             <div><dt>IMU sample</dt><dd id="raw-time">—</dd></div>
             <div><dt>Wheel counters</dt><dd id="wheels">Unavailable</dd></div>
             <div><dt>Wheel sample</dt><dd id="wheels-time">—</dd></div>
+            <div><dt>Left · emitted / configured</dt><dd id="wheel-left">—</dd></div>
+            <div><dt>Right · emitted / configured</dt><dd id="wheel-right">—</dd></div>
+            <div><dt>Configured track</dt><dd id="wheel-track">—</dd></div>
         </dl>
+        <p class="notice">Specific force includes gravity reaction. STEP counts are emitted commands, not encoder feedback. Geometry comes from the source, not CAD.</p>
         <p id="error" class="error" hidden></p>
       </section>
     </div></details>
