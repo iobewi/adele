@@ -19,6 +19,13 @@ jobs:
         with:
           components: clippy, rustfmt
           targets: riscv32imafc-unknown-none-elf
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+        working-directory: crates/adele-web/web
+      - run: npm run check && npm test
+        working-directory: crates/adele-web/web
       - run: rustc -Vv && cargo -V && rustfmt -V && cargo clippy -V
       - run: git diff --check
       - run: cargo tree --workspace
@@ -30,6 +37,8 @@ jobs:
       - run: cargo test -p balance-sim --test sensor -- --nocapture
       - run: python3 scripts/test_sim07_screen.py
       - run: python3 scripts/test_sim09_checks.py
+      - run: python3 scripts/gui04-convert.py --check
+      - run: python3 scripts/test_gui04_geometry.py
       - run: cargo test -p pid-core --test observability -- --nocapture
       - run: cargo test --release --workspace
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps

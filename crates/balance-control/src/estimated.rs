@@ -341,7 +341,17 @@ impl EstimatedBalanceController {
     pub fn update(
         &mut self,
         sample: &InertialSample,
+        clock_us: impl FnMut() -> u64,
+    ) -> Result<EstimatedCycle, EstimatedFault> {
+        self.update_with_reference(sample, clock_us, 0)
+    }
+
+    /// Same estimator and timing guards as update; only the PID error changes.
+    pub fn update_with_reference(
+        &mut self,
+        sample: &InertialSample,
         mut clock_us: impl FnMut() -> u64,
+        reference_mdeg: i32,
     ) -> Result<EstimatedCycle, EstimatedFault> {
         let start = clock_us();
         self.watchdog(start)?;
@@ -395,10 +405,14 @@ impl EstimatedBalanceController {
         if let Err(error) = Self::check_episode(next_gyro_origin, projected_at) {
             return self.fail(error);
         }
-        let command = match self.controller.update(attitude, projected_at) {
-            Ok(command) => command,
-            Err(error) => return self.fail(EstimatedFault::Controller(error)),
-        };
+        let command =
+            match self
+                .controller
+                .update_with_reference(attitude, projected_at, reference_mdeg)
+            {
+                Ok(command) => command,
+                Err(error) => return self.fail(EstimatedFault::Controller(error)),
+            };
         let finished_at = clock_us();
         self.watchdog(finished_at)?;
         if let Err(error) = self.check_age(attitude.sample_us, finished_at) {

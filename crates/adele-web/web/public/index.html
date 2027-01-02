@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Adèle — State observer</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand"><span class="mark" aria-hidden="true">A</span><div><h1>Adèle</h1><p>Telemetry observer</p></div></div>
+      <div class="connection"><a class="model-link" href="/model">3D CAD</a><span id="link" class="pill" data-tone="muted">Disconnected</span><button id="reconnect" type="button">Reconnect</button></div>
+    </header>
+    <section class="summary panel" aria-labelledby="status-heading">
+      <div class="summary-head"><div><h2 id="status-heading">Attitude status</h2><p id="status" class="status" data-tone="muted" role="status" aria-live="polite">DISCONNECTED</p></div><div class="identity"><span class="label">Source</span><strong id="source">—</strong><span id="lifecycle">—</span></div></div>
+      <details class="transport-details"><summary>Transport diagnostics</summary><div class="metrics">
+        <div><span class="label">Source sample age</span><strong id="sample-age">—</strong><span class="limit">Limit 7 ms</span></div>
+        <div><span class="label">Host delay upper bound</span><strong id="delay">—</strong><span class="limit">Limit 100 ms</span></div>
+        <div><span class="label">Last valid arrival</span><strong id="arrival">—</strong><span class="limit">Limit 500 ms</span></div>
+        <div><span class="label">Last source progress</span><strong id="progress">—</strong><span class="limit">Limit 500 ms</span></div>
+      </div></details>
+      <p class="notice" id="notice">Waiting for the connection.</p>
+    </section>
+    <section class="panel pilot-panel" id="pilot-panel" hidden>
+      <div class="section-head"><h2>Simulation pilot</h2><span class="pill">F6 · exploratory</span></div>
+      <div id="pilot-pairing" class="pilot-pairing" hidden>
+        <label for="pilot-token">Pairing token from server</label>
+        <input id="pilot-token" type="password" autocomplete="off">
+        <button id="pilot-pair" type="button">Pair</button>
+      </div>
+      <div class="pilot-grid">
+        <div class="pilot-joystick">
+          <span>Forward ↑</span>
+          <div id="pilot-stick" role="slider" aria-label="Longitudinal joystick" aria-disabled="true" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+            <div class="pilot-cross"></div><div class="pilot-ring"></div><div id="pilot-knob"></div>
+          </div>
+          <span>↓ Reverse</span>
+          <p class="notice">Drag vertically or use ↑ / ↓. Release to brake. Steering is unavailable in planar F6.</p>
+        </div>
+        <div class="pilot-settings">
+          <span class="label">Requested speed</span><strong id="pilot-request" class="pilot-reading">0.000 m/s</strong>
+          <label for="pilot-speed">Speed ceiling <strong id="pilot-limit">0.15 m/s</strong></label>
+          <input id="pilot-speed" type="range" min="50" max="300" step="25" value="150">
+          <p class="notice">Reference acceleration ≤ 0.20 m/s² · pitch reference ±2° · lease 250 ms.</p>
+          <button id="pilot-stop" class="pilot-stop" type="button">■ STOP · Space</button>
+          <button id="pilot-restart" type="button" disabled>New trial</button>
+        </div>
+      </div>
+      <div class="pilot-disturbance">
+        <h3>External disturbance</h3>
+        <div class="plot-controls">
+          <button id="pilot-push-back" type="button" disabled>← Push back</button>
+          <label for="pilot-force">Force</label><select id="pilot-force"><option value="250">0.25 N</option><option value="500">0.5 N</option><option value="1000" selected>1 N</option><option value="2000">2 N</option></select>
+          <button id="pilot-push-forward" type="button" disabled>Push forward →</button>
+        </div>
+        <p id="pilot-result" class="notice" role="status">Waiting for the simulation.</p>
+      </div>
+    </section>
+    <section class="dashboard" aria-label="Telemetry dashboard">
+      <section class="panel attitude-model-panel">
+        <div class="section-head"><h2>Robot attitude</h2><span id="attitude-model-status" class="pill" data-tone="muted">Loading model…</span></div>
+        <div id="attitude-viewport"><canvas id="attitude-canvas" aria-label="3D estimated robot tilt"></canvas></div>
+        <p id="attitude-model-time" class="notice">No drawable sample</p>
+        <p class="notice">Estimated tilt · yaw unobserved · fixed axle and wheels. Drag to orbit, scroll to zoom.</p>
+      </section>
+      <section class="panel chart-card">
+        <div class="section-head"><h2>Pitch</h2><span class="chart-unit">°</span></div>
+        <canvas id="chart-pitch" aria-label="Pitch history in degrees"></canvas>
+        <p class="plot-state" id="plot-state-pitch">No samples</p>
+      </section>
+    </section>
+    <section class="panel chart-card motion-panel">
+      <div class="section-head"><h2>Conditional odometry</h2><span id="motion-status" class="pill" data-tone="muted">Unavailable</span></div>
+      <p class="notice" id="motion-path-state">No trajectory</p>
+      <canvas id="motion-path" aria-label="Estimated axle midpoint trajectory in local metres"></canvas>
+      <dl class="motion-readouts">
+        <div><dt>X (forward)</dt><dd id="motion-x">—</dd></div><div><dt>Y (left)</dt><dd id="motion-y">—</dd></div>
+        <div><dt>Mean forward speed</dt><dd id="motion-speed">—</dd></div><div><dt>Relative heading</dt><dd id="motion-heading">—</dd></div>
+        <div><dt>Mean wheel yaw rate</dt><dd id="motion-yaw">—</dd></div><div><dt>Gyro up rate</dt><dd id="motion-gyro">—</dd></div>
+        <div><dt>Rate window</dt><dd id="motion-window">—</dd></div>
+        <div><dt>Wheel / attitude sample</dt><dd id="motion-time">—</dd></div>
+      </dl>
+      <p class="notice">Estimated axle midpoint, not measured position. Assumes rolling without missed steps. Uncertainty unbounded; STEP quantization depends on geometry and sample interval. No slip alarm.</p>
+    </section>
+    <div class="plot-toolbar">
+      <div><h2>Telemetry history</h2><p class="notice">60 Hz telemetry sampling · not a control-loop tuning trace.</p><p id="plot-provenance" class="notice">Waiting for usable telemetry</p></div>
+      <div class="plot-controls"><label for="plot-window">Window</label><select id="plot-window"><option value="5">5 s</option><option value="10" selected>10 s</option><option value="30">30 s</option><option value="60">60 s</option></select><button id="freeze-plots" type="button" aria-pressed="false">Freeze plots</button></div>
+    </div>
+    <div class="chart-grid">
+      <section class="panel chart-card"><div class="section-head"><h2>Pitch rate</h2><span class="chart-unit">°/s</span></div>
+        <div class="chart-legend"><span>Pitch rate</span></div><canvas id="chart-rate" aria-label="Pitch rate history in °/s"></canvas><p class="plot-state" id="plot-state-rate">No samples</p></section>
+      <section class="panel chart-card"><div class="section-head"><h2>Raw accelerometer</h2><span class="chart-unit">g</span></div>
+        <div class="chart-legend"><span>X</span><span>Y</span><span>Z</span></div><canvas id="chart-accel" aria-label="Raw accelerometer history in g"></canvas><p class="plot-state" id="plot-state-accel">No samples</p></section>
+      <section class="panel chart-card"><div class="section-head"><h2>Raw gyroscope</h2><span class="chart-unit">°/s</span></div>
+        <div class="chart-legend"><span>X</span><span>Y</span><span>Z</span></div><canvas id="chart-gyro" aria-label="Raw gyroscope history in °/s"></canvas><p class="plot-state" id="plot-state-gyro">No samples</p></section>
+      <section class="panel chart-card"><div class="section-head"><h2>Estimator reference scores</h2><span class="chart-unit">%</span></div>
+        <div class="chart-legend"><span>Raw</span><span>Effective</span></div><canvas id="chart-score" aria-label="Estimator reference scores history in %"></canvas><p class="plot-state" id="plot-state-score">No samples</p></section>
+      <section class="panel chart-card"><div class="section-head"><h2>Emitted STEP rate</h2><span class="chart-unit">step/s</span></div>
+        <div class="chart-legend"><span>Left</span><span>Right</span></div><canvas id="chart-wheelRate" aria-label="Emitted STEP rate history in step/s"></canvas><p class="plot-state" id="plot-state-wheelRate">No samples</p></section>
+      <section class="panel chart-card"><div class="section-head"><h2>Relative commanded wheel angle</h2><span class="chart-unit">rad</span></div>
+        <div class="chart-legend"><span>Left</span><span>Right</span></div><canvas id="chart-wheelAngle" aria-label="Relative commanded wheel angle history in rad"></canvas><p class="plot-state" id="plot-state-wheelAngle">No samples</p></section>
+      <section class="panel chart-card"><div class="section-head"><h2>Host delay upper bound</h2><span class="chart-unit">ms</span></div>
+        <div class="chart-legend"><span>Upper bound</span><span class="limit-key">100 ms limit</span></div><canvas id="chart-delay" aria-label="Host delay upper bound history in ms"></canvas><p class="plot-state" id="plot-state-delay">No samples</p></section>
+
+    </div>
+    <details class="full-diagnostics" open><summary>Estimator and operation diagnostics</summary>
+    <div class="columns">
+      <section class="panel attitude" aria-labelledby="attitude-heading">
+        <div class="section-head"><h2 id="attitude-heading">Estimator projection</h2><span id="pose-kind" class="pill" data-tone="muted">Unavailable</span></div>
+        <div class="pose">
+          <div><span class="label">Pitch</span><strong id="pitch">—</strong><span class="unit">deg</span></div>
+          <div><span class="label">Pitch rate</span><strong id="rate">—</strong><span class="unit">deg/s</span></div>
+        </div>
+        <dl><div><dt>Estimator lifecycle</dt><dd id="estimator">—</dd></div><div><dt>Estimator fault</dt><dd id="fault">—</dd></div><div><dt>Reference ready</dt><dd id="reference">—</dd></div><div><dt>Gyro-only budget</dt><dd id="budget">—</dd></div><div><dt>Accepted sample</dt><dd id="sample-time">—</dd></div></dl>
+      </section>
+      <section class="panel" aria-labelledby="operation-heading">
+        <div class="section-head"><h2 id="operation-heading">Operation & source</h2><span id="operation" class="pill" data-tone="muted">Unknown</span></div>
+        <p id="operation-provenance" class="notice">No observation</p>
+        <dl><div><dt>Stop reason</dt><dd id="stop">—</dd></div><div><dt>End reason</dt><dd id="end">—</dd></div><div><dt>Source time</dt><dd id="source-time">—</dd></div><div><dt>Stream epoch</dt><dd id="epoch">—</dd></div><div><dt>Sequence</dt><dd id="sequence">—</dd></div></dl>
+        <h3>Optional observations</h3>
+        <dl>
+            <div><dt>Raw IMU</dt><dd id="raw">Unavailable</dd></div>
+            <div><dt>Specific force</dt><dd id="raw-accel">Unavailable</dd></div>
+            <div><dt>Sensor X/Y/Z (g)</dt><dd id="raw-accel-values">—</dd></div>
+            <div><dt>Gyroscope</dt><dd id="raw-gyro">Unavailable</dd></div>
+            <div><dt>Sensor X/Y/Z (°/s)</dt><dd id="raw-gyro-values">—</dd></div>
+            <div><dt>IMU sample</dt><dd id="raw-time">—</dd></div>
+            <div><dt>Wheel counters</dt><dd id="wheels">Unavailable</dd></div>
+            <div><dt>Wheel sample</dt><dd id="wheels-time">—</dd></div>
+            <div><dt>Left · emitted / configured</dt><dd id="wheel-left">—</dd></div>
+            <div><dt>Right · emitted / configured</dt><dd id="wheel-right">—</dd></div>
+            <div><dt>Configured track</dt><dd id="wheel-track">—</dd></div>
+        </dl>
+        <p class="notice">Specific force includes gravity reaction. STEP counts are emitted commands, not encoder feedback. Geometry comes from the source, not CAD.</p>
+        <p id="error" class="error" hidden></p>
+      </section>
+    </div></details>
+    <footer><span>Read-only · State <span id="protocol-version">v2</span> · Local connection</span><span id="protocol-motion">STEP counts are not measured rotation · Conditional position and relative heading, not absolute measurements</span></footer>
+  </main>
+</body>
+</html>

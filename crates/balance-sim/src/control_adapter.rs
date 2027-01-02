@@ -104,6 +104,37 @@ struct Pending {
     gyro_origin_us: Option<u64>,
 }
 
+/// Common-mode STEP counter capture from an actual dynamic drive edge
+/// accumulator. F1 has no applied field STEP counter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommittedSteps {
+    pub sample_time_us: u64,
+    pub emitted_steps: i64,
+    pub radius_um: u64,
+    pub track_width_um: u64,
+    pub steps_per_revolution: u64,
+    pub max_steps_per_s: u64,
+}
+
+/// Read-only observation taken from the production boundary. No plant state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommittedObservation {
+    pub time_ns: u64,
+    pub attitude: attitude_estimator::AttitudeSnapshot,
+    pub acquisition: Option<InertialSample>,
+    pub wheels: Option<CommittedSteps>,
+    pub armed: bool,
+    pub fault: Option<Fault>,
+    pub ended: bool,
+}
+
+pub type Observer = Box<dyn FnMut(CommittedObservation) + Send>;
+
+struct ObservationCache {
+    state: CommittedObservation,
+    callback: Observer,
+}
+
 const QUEUE_LIMIT: usize = 4096;
 
 pub struct Adapter {
@@ -120,6 +151,8 @@ pub struct Adapter {
     transport: BTreeMap<(u64, u64), VelocityCommand>,
     last_applied: Option<u64>,
     last_acquisition: Option<u64>,
+    observer: Option<ObservationCache>,
+    navigation_reference_mdeg: i32,
 }
 
 fn add(a: u64, b: u64) -> Result<u64, Fault> {
@@ -166,6 +199,8 @@ impl Adapter {
             transport: BTreeMap::new(),
             last_applied: None,
             last_acquisition: None,
+            observer: None,
+            navigation_reference_mdeg: 0,
         })
     }
 
@@ -178,6 +213,64 @@ impl Adapter {
     /// Only returned after completion and transport; None is inhibited.
     pub const fn demand(&self) -> Option<VelocityCommand> {
         self.demand
+    }
+
+    /// Opt-in host observation. Install before initialization, at an idle
+    /// boundary. The callback must not feed state back into the simulator.
+    pub fn observe(&mut self, callback: Observer) -> Result<(), Fault> {
+        self.idle()?;
+        self.observer = Some(ObservationCache {
+            state: CommittedObservation {
+                time_ns: self.now_ns,
+                attitude: self.controller.snapshot(),
+                acquisition: None,
+                wheels: None,
+                armed: self.controller.is_armed(),
+                fault: self.fault,
+                ended: false,
+            },
+            callback,
+        });
+        self.publish_observation(false);
+        Ok(())
+    }
+
+    /// The last committed projection remains available during virtual busy
+    /// periods and is not advanced by a suppressed callback.
+    pub fn committed_observation(&self) -> Option<CommittedObservation> {
+        self.observer.as_ref().map(|cache| cache.state)
+    }
+
+    fn commit_observation(&mut self) {
+        if let Some(cache) = &mut self.observer {
+            cache.state.attitude = self.controller.snapshot();
+            cache.state.armed = self.controller.is_armed();
+        }
+    }
+
+    /// Only changes the optional observation cache; never a control input.
+    pub(crate) fn capture_steps(&mut self, wheels: CommittedSteps) {
+        if let Some(cache) = &mut self.observer {
+            cache.state.wheels = Some(wheels);
+        }
+    }
+
+    fn observe_acquisition(&mut self, observation: Observation) {
+        if let Some(cache) = &mut self.observer {
+            cache.state.acquisition = Some(inertial_sample(observation));
+        }
+    }
+
+    pub(crate) fn publish_observation(&mut self, ended: bool) {
+        if let Some(cache) = &mut self.observer {
+            cache.state.time_ns = self.now_ns;
+            cache.state.fault = self.fault;
+            if self.fault.is_some() {
+                cache.state.armed = false;
+            }
+            cache.state.ended = ended;
+            (cache.callback)(cache.state);
+        }
     }
 
     fn idle(&self) -> Result<(), Fault> {
@@ -197,7 +290,10 @@ impl Adapter {
         assertion: ImmobilizationAssertion,
     ) -> Result<bool, Fault> {
         self.idle()?;
-        Ok(self.controller.begin_initialization(assertion))
+        let result = self.controller.begin_initialization(assertion);
+        self.commit_observation();
+        self.publish_observation(false);
+        Ok(result)
     }
 
     pub fn initialize_sample(
@@ -214,9 +310,12 @@ impl Adapter {
             assertion,
             self.now_ns / 1000,
         );
+        self.observe_acquisition(observation);
+        self.commit_observation();
         if let Err(fault) = result {
             self.latch(Fault::Production(fault), &mut Vec::new());
         }
+        self.publish_observation(false);
         result.map_err(Fault::Production)
     }
 
@@ -225,6 +324,7 @@ impl Adapter {
         let already = self.controller.is_armed();
         if let Err(error) = self.controller.arm(self.now_ns / 1000, authorization) {
             if self.controller.fault().is_some() {
+                self.commit_observation();
                 self.latch(Fault::Production(error), &mut Vec::new());
             }
             return Err(Fault::Production(error));
@@ -236,6 +336,8 @@ impl Adapter {
                 .sample_time
                 .map(|t| t.us());
         }
+        self.commit_observation();
+        self.publish_observation(false);
         Ok(())
     }
 
@@ -346,6 +448,7 @@ impl Adapter {
                 let _ = self.controller.watchdog(self.now_ns / 1000);
                 self.controller.disarm();
             }
+            self.publish_observation(false);
         }
     }
 
@@ -368,6 +471,11 @@ impl Adapter {
         Ok(events)
     }
 
+    /// Simulation-only reference, sampled at the next actual controller entry.
+    pub(crate) fn navigation_reference(&mut self, reference_mdeg: i32) {
+        self.navigation_reference_mdeg = reference_mdeg.clamp(-2_000, 2_000);
+    }
+
     fn start(&mut self, events: &mut Vec<Event>) -> Result<(), Fault> {
         if self.pending.is_some() || self.fault.is_some() {
             return Ok(());
@@ -382,13 +490,15 @@ impl Adapter {
         let stamps = [self.now_ns, projection, completion];
         let mut calls = 0_usize;
         events.push(Event::Entry(ticket.observation.acquisition_ns));
-        let result = self
-            .controller
-            .update(&inertial_sample(ticket.observation), || {
+        let result = self.controller.update_with_reference(
+            &inertial_sample(ticket.observation),
+            || {
                 let time = stamps[calls.min(2)] / 1000;
                 calls += 1;
                 time
-            });
+            },
+            self.navigation_reference_mdeg,
+        );
         // Production may return early at entry/projection. No fake later read.
         let finish_ns = stamps[calls.saturating_sub(1).min(2)];
         let snapshot = self.controller.snapshot();
@@ -421,6 +531,7 @@ impl Adapter {
             events.push(Event::Suppressed(pending.acquisition_ns));
             return Ok(());
         }
+        self.commit_observation();
         events.push(Event::Completed(pending.result));
         match pending.result {
             Err(fault) => self.latch(Fault::Production(fault), events),
@@ -441,6 +552,7 @@ impl Adapter {
             }
             Ok(_) => {}
         }
+        self.publish_observation(false);
         Ok(())
     }
 
@@ -493,6 +605,7 @@ impl Adapter {
             .is_some_and(|(key, _)| key.0 == at)
         {
             let (_, ticket) = self.delivery.pop_first().expect("checked nonempty");
+            self.observe_acquisition(ticket.observation);
             events.push(Event::Delivered(ticket.observation.acquisition_ns));
             if self.fault.is_some() {
                 events.push(Event::Suppressed(ticket.observation.acquisition_ns));
@@ -530,12 +643,14 @@ impl Adapter {
                 events.push(Event::Applied(command));
             }
         }
+        self.publish_observation(false);
         Ok(events)
     }
 
     /// Disarm without clearing the supervisory fault. No queued command
     /// survives disarm; the call must not reenter a virtual active callback.
     pub fn disarm(&mut self) -> Result<(), Fault> {
+        self.navigation_reference_mdeg = 0;
         if self.pending.is_some() {
             return Err(Fault::Busy);
         }
@@ -545,12 +660,17 @@ impl Adapter {
         self.gyro_origin_us = None;
         self.transport.clear();
         self.last_applied = None;
+        if self.fault.is_none() {
+            self.commit_observation();
+        }
+        self.publish_observation(false);
         Ok(())
     }
 
     /// Explicit reset discards every pending result and clears the production
     /// lifecycle. Refuse reset while a synchronous call is still in flight.
     pub fn reset(&mut self) -> Result<(), Fault> {
+        self.navigation_reference_mdeg = 0;
         if self.pending.is_some() {
             return Err(Fault::Busy);
         }
@@ -564,6 +684,8 @@ impl Adapter {
         self.transport.clear();
         self.last_applied = None;
         self.last_acquisition = None;
+        // A reset requires a new telemetry epoch and observer.
+        self.observer = None;
         Ok(())
     }
 }

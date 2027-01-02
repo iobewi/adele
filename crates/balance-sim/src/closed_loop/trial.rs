@@ -5,7 +5,7 @@ use super::robustness::{self, Case, MATCH_NS, PULSE_END_NS, PULSE_START_NS};
 use super::{mechanics, motor, schedule, SLEW_RAD_S2};
 use super::{Fixture, Gains, FREQUENCY_HZ, MAX_STEPS_S};
 use crate::constraint::{self, Mode, Reaction};
-use crate::control_adapter::{Adapter, Event, Fault};
+use crate::control_adapter::{Adapter, CommittedSteps, Event, Fault, Observer};
 use crate::drive::{inhibition_complete, Drive};
 use crate::integrator::{self, Limits, Plant, Point};
 use crate::mechanics::{Mechanics, State};
@@ -162,10 +162,14 @@ fn initialize_configured(
     gains: Gains,
     calendar: crate::acquisition::Schedule,
     config: sensor::Config,
+    observer: Option<Observer>,
 ) -> Result<(Adapter, Pipeline, u64, u64)> {
     let fixed = held(model, state)?;
     let mut sensor = ClockedSensor::new(config, 0, FREQUENCY_HZ, fixed)?;
     let mut adapter = gains.adapter()?;
+    if let Some(observer) = observer {
+        adapter.observe(observer)?;
+    }
     if !adapter
         .begin_initialization(ImmobilizationAssertion::caller_asserts_physical_immobilization())?
     {
@@ -250,6 +254,7 @@ fn initialize(
         gains,
         schedule(seed),
         sensor::Config::nominal(seed),
+        None,
     )
 }
 
@@ -578,6 +583,149 @@ pub fn run_robust(
     run_configured(fixture, gains, angle_mdeg, seed, horizon_ns, case)
 }
 
+/// Run the same qualified nominal scenario with an opt-in passive observer.
+pub fn run_observed(
+    fixture: Fixture,
+    angle_mdeg: i32,
+    seed: u64,
+    horizon_ns: u64,
+    observer: Observer,
+) -> Result<()> {
+    let setup = robustness::setup(fixture, seed, Case::Nominal)?;
+    run_with_setup(
+        fixture,
+        robustness::frozen_gains(fixture),
+        angle_mdeg,
+        horizon_ns,
+        Case::Nominal,
+        setup,
+        seed,
+        Some(observer),
+    )
+    .map(|_| ())
+}
+
+/// Live exploratory inputs, separate from the qualified scenarios.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BenchInput {
+    /// Signed longitudinal speed request, mm/s, range -300..300.
+    pub speed_mm_s: i32,
+    /// Explicit brake request, including before the first drive.
+    pub brake: bool,
+    /// Optional new external force, mN, accepted only when can_push is true.
+    pub push_mn: Option<i32>,
+}
+
+pub const BENCH_PULSE_NS: u64 = 100_000_000;
+pub const BENCH_MAX_SPEED_MM_S: i32 = 300;
+
+/// The callback receives only the causal calendar time and pulse eligibility.
+/// A navigation reference is computed from committed STEP and IMU samples;
+/// no physical truth enters the control law.
+pub fn run_bench(
+    angle_mdeg: i32,
+    seed: u64,
+    horizon_ns: u64,
+    observer: Observer,
+    mut input: impl FnMut(u64, bool) -> BenchInput,
+) -> Result<()> {
+    let fixture = Fixture::DynamicF6;
+    run_with_input(
+        fixture,
+        robustness::frozen_gains(fixture),
+        angle_mdeg,
+        horizon_ns,
+        Case::Nominal,
+        robustness::setup(fixture, seed, Case::Nominal)?,
+        seed,
+        Some(observer),
+        Some(&mut input),
+    )
+    .map(|_| ())
+}
+
+#[derive(Default)]
+struct Navigation {
+    active: bool,
+    target: f64,
+    reference: f64,
+    measured: Option<f64>,
+    last_ns: Option<u64>,
+    anchor: Option<(u64, i64, i32)>,
+}
+impl Navigation {
+    fn update(
+        &mut self,
+        at: u64,
+        demand: i32,
+        brake: bool,
+        observed: Option<crate::control_adapter::CommittedObservation>,
+    ) -> i32 {
+        self.active |= demand != 0 || brake;
+        if !self.active {
+            return 0;
+        }
+        let dt = self
+            .last_ns
+            .replace(at)
+            .map_or(0.0, |previous| (at - previous) as f64 * 1e-9);
+        let Some(o) = observed.filter(|o| {
+            o.armed
+                && o.fault.is_none()
+                && o.attitude.state == EstimatorState::Valid
+                && o.attitude.reference_ready
+        }) else {
+            self.anchor = None;
+            self.measured = None;
+            self.target = 0.0;
+            self.reference = 0.0;
+            return 0;
+        };
+        // Require a truly paired timestamp. Do not mix a fresh counter with an older tilt.
+        if let (Some(w), Some(t), Some(Ok((pitch, _)))) =
+            (o.wheels, o.attitude.sample_time, o.attitude.pitch_and_rate)
+        {
+            if w.sample_time_us == t.us()
+                && at / 1000 >= t.us()
+                && at / 1000 - t.us() <= 7_000
+                && w.steps_per_revolution != 0
+            {
+                let current = (t.us(), w.emitted_steps, pitch);
+                if let Some((old_time, count, old_pitch)) = self.anchor {
+                    if current.0 > old_time && current.0 - old_time >= 50_000 {
+                        let seconds = (current.0 - old_time) as f64 * 1e-6;
+                        let relative = (i128::from(current.1) - i128::from(count)) as f64
+                            * std::f64::consts::TAU
+                            / w.steps_per_revolution as f64;
+                        let tilt = (f64::from(pitch) - f64::from(old_pitch)).to_radians() / 1000.0;
+                        self.measured =
+                            Some(w.radius_um as f64 * 1e-6 * (relative + tilt) / seconds);
+                        self.anchor = Some(current);
+                    }
+                } else {
+                    self.anchor = Some(current);
+                }
+            }
+        }
+        // An unavailable or stale paired velocity observation cannot request a lean.
+        if self.anchor.is_none_or(|a| at / 1000 - a.0 > 100_000) {
+            self.anchor = None;
+            self.measured = None;
+        }
+        let Some(speed) = self.measured else {
+            self.target = 0.0;
+            self.reference = 0.0;
+            return 0;
+        };
+        let request = f64::from(demand.clamp(-BENCH_MAX_SPEED_MM_S, BENCH_MAX_SPEED_MM_S)) / 1000.0;
+        self.target += (request - self.target).clamp(-0.2 * dt, 0.2 * dt);
+        let desired = ((self.target - speed) * 6000.0).clamp(-2000.0, 2000.0);
+        // Limit reference slew and retain derivative on measurement in the PID.
+        self.reference += (desired - self.reference).clamp(-4000.0 * dt, 4000.0 * dt);
+        self.reference.round() as i32
+    }
+}
+
 fn run_configured(
     fixture: Fixture,
     gains: Gains,
@@ -590,7 +738,9 @@ fn run_configured(
         return Err("invalid nominal trial".into());
     }
     let setup = robustness::setup(fixture, seed, case)?;
-    run_with_setup(fixture, gains, angle_mdeg, horizon_ns, case, setup, seed)
+    run_with_setup(
+        fixture, gains, angle_mdeg, horizon_ns, case, setup, seed, None,
+    )
 }
 
 /// Exploratory comparison only: hold synthetic m, l and all other known
@@ -616,6 +766,7 @@ pub fn run_synthetic_beta(
         Case::Nominal,
         setup,
         seed,
+        None,
     )
 }
 
@@ -644,6 +795,7 @@ fn advance_calendar_event(
     actuator.advance(inputs, state, start, end, watchdog)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_with_setup(
     fixture: Fixture,
     gains: Gains,
@@ -652,6 +804,24 @@ fn run_with_setup(
     case: Case,
     setup: robustness::Setup,
     seed: u64,
+    observer: Option<Observer>,
+) -> Result<Trial> {
+    run_with_input(
+        fixture, gains, angle_mdeg, horizon_ns, case, setup, seed, observer, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_with_input(
+    fixture: Fixture,
+    gains: Gains,
+    angle_mdeg: i32,
+    horizon_ns: u64,
+    case: Case,
+    setup: robustness::Setup,
+    seed: u64,
+    observer: Option<Observer>,
+    mut bench: Option<&mut dyn FnMut(u64, bool) -> BenchInput>,
 ) -> Result<Trial> {
     if horizon_ns == 0 || horizon_ns > super::HORIZON_NS || angle_mdeg.unsigned_abs() > 30_000 {
         return Err("invalid nominal trial".into());
@@ -670,7 +840,7 @@ fn run_with_setup(
         ..State::default()
     };
     let (mut adapter, mut pipeline, arm_ns, release_ns) =
-        initialize_configured(&model, state, gains, setup.schedule, setup.sensor)?;
+        initialize_configured(&model, state, gains, setup.schedule, setup.sensor, observer)?;
     let mut actuator = Actuator::new(fixture, inputs, state, release_ns)?;
     let mut point = actuator.point(inputs, state, release_ns)?;
     pipeline.replace_truth(truth(&model, state, point)?)?;
@@ -711,6 +881,8 @@ fn run_with_setup(
     let mut rms_integral = 0.0;
     let mut rms_duration = 0.0;
     let mut late_injected = false;
+    let mut pulse = None::<(u64, i32)>;
+    let mut navigation = Navigation::default();
     while at < end {
         let elapsed = at - release_ns;
         let mut next = pipeline
@@ -723,6 +895,34 @@ fn run_with_setup(
         }
         inputs.loads.axle_force_n = case.force(elapsed);
         inputs.right_loads.axle_force_n = case.force(next - release_ns);
+        if let Some(bench) = bench.as_deref_mut() {
+            if pulse.is_some_and(|(until, _)| at >= until) {
+                pulse = None;
+            }
+            let can_push = pulse.is_none() && end - at >= BENCH_PULSE_NS;
+            let command = bench(at, can_push);
+            adapter.navigation_reference(navigation.update(
+                at,
+                command.speed_mm_s,
+                command.brake,
+                adapter.committed_observation(),
+            ));
+            if let Some(force) = command.push_mn {
+                if !can_push || force == 0 || force.unsigned_abs() > 2000 {
+                    return Err("invalid bench force".into());
+                }
+                pulse = Some((at + BENCH_PULSE_NS, force));
+            }
+            if let Some((until, force)) = pulse {
+                next = next.min(until);
+                inputs.loads.axle_force_n = f64::from(force) / 1000.0;
+                inputs.right_loads.axle_force_n = if next == until {
+                    0.0
+                } else {
+                    inputs.loads.axle_force_n
+                };
+            }
+        }
         if next <= at {
             return Err("nonprogressing event calendar".into());
         }
@@ -840,7 +1040,26 @@ fn run_with_setup(
             break;
         }
         point = segment.right;
-        let due = pipeline.next_acquisition_ns()? == at && elapsed >= PULSE_START_NS;
+        let acquisition_due = pipeline.next_acquisition_ns()? == at;
+        // Passive read of the already executed STEP accumulator, after the
+        // physical boundary and before the IMU acquisition at this knot.
+        // F1 has continuous ideal rotor motion, not applied field pulses.
+        if acquisition_due && adapter.committed_observation().is_some() {
+            if let Actuator::Dynamic(drive) = &actuator {
+                let geometry = model.parameters();
+                let motor_config = motor.parameters();
+                adapter.capture_steps(CommittedSteps {
+                    sample_time_us: at / 1000,
+                    emitted_steps: drive.count(),
+                    radius_um: (geometry.wheel_radius_m.value * 1e6).round() as u64,
+                    track_width_um: (geometry.track_width_m.value * 1e6).round() as u64,
+                    steps_per_revolution: u64::from(motor_config.full_steps)
+                        * u64::from(motor_config.microsteps),
+                    max_steps_per_s: MAX_STEPS_S as u64,
+                });
+            }
+        }
+        let due = acquisition_due && elapsed >= PULSE_START_NS;
         let missing = due && result.dropped_samples < case.drops();
         let delivery = if due && case == Case::LateDelivery && !late_injected {
             late_injected = true;
@@ -926,12 +1145,146 @@ fn run_with_setup(
     if rms_duration > 0.0 {
         result.rms_after_two_s_deg = Some((rms_integral / rms_duration).sqrt());
     }
+    adapter.publish_observation(true);
     Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bench_navigation_and_disturbances_use_physical_loop() {
+        let fixture = Fixture::DynamicF6;
+        let gains = robustness::frozen_gains(fixture);
+        let run_input = |input: &mut dyn FnMut(u64, bool) -> BenchInput| {
+            run_with_input(
+                fixture,
+                gains,
+                0,
+                6_000_000_000,
+                Case::Nominal,
+                robustness::setup(fixture, 1, Case::Nominal).unwrap(),
+                1,
+                Some(Box::new(|_| {})),
+                Some(input),
+            )
+            .unwrap()
+        };
+        let plain = run(fixture, gains, 0, 1, 6_000_000_000).unwrap();
+        assert_eq!(plain, run_input(&mut |_, _| BenchInput::default()));
+        for sign in [-1, 1] {
+            let mut start = None;
+            let driven = run_input(&mut |at, _| {
+                let elapsed = at - *start.get_or_insert(at);
+                BenchInput {
+                    speed_mm_s: if elapsed < 4_000_000_000 {
+                        sign * 100
+                    } else {
+                        0
+                    },
+                    push_mn: None,
+                    brake: false,
+                }
+            });
+            eprintln!("drive {sign}: {:?}, {:?}", driven.stop, driven.final_state);
+            assert_eq!(driven.stop, Stop::Horizon);
+            assert!(driven.final_state.position_m * f64::from(sign) > 0.05);
+            assert!(driven.final_state.velocity_m_s.abs() < 0.05);
+        }
+        let mut push = Some(1000);
+        let disturbed = run_input(&mut |_, can_push| BenchInput {
+            speed_mm_s: 0,
+            brake: false,
+            push_mn: if can_push { push.take() } else { None },
+        });
+        assert_ne!(disturbed.trace, plain.trace);
+        // An explicit stop after an idle push activates the outer loop,
+        // unlike an untouched bench (whose nominal trajectory is unchanged).
+        let mut push = Some(2000);
+        let coast = run_input(&mut |_, can_push| BenchInput {
+            push_mn: if can_push { push.take() } else { None },
+            ..BenchInput::default()
+        });
+        let mut push = Some(2000);
+        let mut stopped = false;
+        let braked = run_input(&mut |at, can_push| {
+            let brake = at >= 500_000_000 && !stopped;
+            stopped |= brake;
+            BenchInput {
+                brake,
+                push_mn: if can_push { push.take() } else { None },
+                ..BenchInput::default()
+            }
+        });
+        assert_eq!(braked.stop, Stop::Horizon);
+        assert!(braked.final_state.velocity_m_s.abs() < coast.final_state.velocity_m_s.abs());
+        assert!(braked.final_state.velocity_m_s.abs() < 0.03);
+    }
+
+    #[test]
+    fn gui02_passive_observer_keeps_headless_trial_identical() {
+        for fixture in [Fixture::IdealF1, Fixture::DynamicF6] {
+            let gains = robustness::frozen_gains(fixture);
+            let plain = run(fixture, gains, 1500, 1, 20_000_000).unwrap();
+            let observed = run_with_setup(
+                fixture,
+                gains,
+                1500,
+                20_000_000,
+                Case::Nominal,
+                robustness::setup(fixture, 1, Case::Nominal).unwrap(),
+                1,
+                Some(Box::new(|_| {})),
+            )
+            .unwrap();
+            assert_eq!(plain, observed);
+        }
+    }
+
+    #[test]
+    fn gui06b_observes_actual_step_counters_without_changing_trial() {
+        use std::sync::{Arc, Mutex};
+        for fixture in [Fixture::IdealF1, Fixture::DynamicF6] {
+            let samples = Arc::new(Mutex::new(Vec::new()));
+            let copy = samples.clone();
+            let observed = run_with_setup(
+                fixture,
+                robustness::frozen_gains(fixture),
+                1500,
+                1_000_000_000,
+                Case::Nominal,
+                robustness::setup(fixture, 1, Case::Nominal).unwrap(),
+                1,
+                Some(Box::new(move |observation| {
+                    copy.lock().unwrap().push(observation.wheels)
+                })),
+            )
+            .unwrap();
+            let plain = run(
+                fixture,
+                robustness::frozen_gains(fixture),
+                1500,
+                1,
+                1_000_000_000,
+            )
+            .unwrap();
+            assert_eq!(observed, plain);
+            let samples = samples.lock().unwrap();
+            assert!(!samples.is_empty());
+            if fixture == Fixture::IdealF1 {
+                assert!(samples.iter().all(Option::is_none));
+            } else {
+                let steps: Vec<_> = samples.iter().flatten().collect();
+                assert!(!steps.is_empty());
+                assert!(steps
+                    .windows(2)
+                    .all(|p| p[0].sample_time_us <= p[1].sample_time_us));
+                assert!(steps.iter().any(|s| s.emitted_steps != 0));
+            }
+        }
+    }
+
     use balance_control::Gain;
 
     // This fixture is compiled only in unit tests. It arranges an actual

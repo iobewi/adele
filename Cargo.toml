@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/adele-web",
     "crates/attitude-estimator",
     "crates/balance-control",
     "crates/balance-sim",

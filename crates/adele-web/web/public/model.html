@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Adèle — CAD inspection</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script defer src="/assets/model.js"></script>
+</head>
+<body>
+<main class="model-main">
+  <header>
+    <div class="brand"><span class="mark" aria-hidden="true">A</span><div><h1>Adèle</h1><p>CAD inspection · GUI-04-R1</p></div></div>
+    <a class="model-link" href="/">Telemetry dashboard</a>
+  </header>
+  <section class="panel">
+    <div class="section-head"><h2>Geometry preview</h2><span id="model-status" role="status">Loading model…</span></div>
+    <div id="model-viewport"><canvas id="model-canvas" aria-label="Static 3D CAD model of Adèle"></canvas></div>
+    <div class="model-tools">
+      <div class="model-buttons">
+        <button id="view-iso" disabled>Isometric</button><button id="view-front" disabled>Front</button>
+        <button id="view-right" disabled>Right</button><button id="view-top" disabled>Top</button>
+      </div>
+      <div class="model-buttons">
+        <label><input id="body-visible" type="checkbox" checked disabled> Chassis</label>
+        <label><input id="left-visible" type="checkbox" checked disabled> Left wheel</label>
+        <label><input id="right-visible" type="checkbox" checked disabled> Right wheel</label>
+      </div>
+    </div>
+    <p class="notice">Drag to orbit · scroll to zoom. Static CAD inspection, not live attitude. X (red) forward · Y (green) up · Z (blue) right. Axle origin at axes intersection.</p>
+  </section>
+  <section class="panel model-dimensions">
+    <h2>Source geometry</h2>
+    <dl><div><dt>Width</dt><dd>237 mm</dd></div><div><dt>Depth</dt><dd>90 mm</dd></div><div><dt>Height</dt><dd>154.4 mm</dd></div><div><dt>Wheel diameter</dt><dd>90 mm</dd></div><div><dt>Wheel mesh pivot spacing (includes hubs)</dt><dd>219.5 mm</dd></div><div><dt>CAD tread centre spacing (nominal track)</dt><dd>227.0 mm</dd></div></dl>
+    <p class="notice">CAD dimensions only; neither spacing is an installed or measured odometry parameter. No change to simulation parameters or estimation. Wheel nodes are inspection geometry, not measured motion.</p>
+  </section>
+</main>
+</body>
+</html>
