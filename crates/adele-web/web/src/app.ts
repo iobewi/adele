@@ -1,3 +1,4 @@
+import { Pilot } from "./pilot";
 import { Receiver, type View } from "./receiver";
 import { decodeClock } from "./state";
 import { describeObservations } from "./observations";
@@ -46,6 +47,8 @@ const notices: Record<View["status"], string> = {
     degraded: "Gyro-only attitude. Reference recovery is not inferred.",
     valid: "Fresh production estimator observation.",
 };
+
+const pilot = new Pilot();
 
 function paint() {
     set("protocol-version", "v" + version);
@@ -102,6 +105,7 @@ function paint() {
     updateAttitude(view);
     updateDashboard(view);
     updateMotion(view);
+    pilot.paint(view);
 }
 
 function clearReconnect() {
@@ -148,6 +152,7 @@ async function synchronize(id: number) {
 }
 
 function connect() {
+    pilot.cancel();
     generation++;
     const id = generation;
     synchronizing = false;

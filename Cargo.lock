@@ -11,6 +11,7 @@ dependencies = [
  "balance-control",
  "balance-sim",
  "futures-util",
+ "getrandom 0.4.4",
  "jsonschema",
  "libc",
  "serde",

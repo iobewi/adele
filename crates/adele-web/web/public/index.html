@@ -23,6 +23,41 @@
       </div></details>
       <p class="notice" id="notice">Waiting for the connection.</p>
     </section>
+    <section class="panel pilot-panel" id="pilot-panel" hidden>
+      <div class="section-head"><h2>Simulation pilot</h2><span class="pill">F6 · exploratory</span></div>
+      <div id="pilot-pairing" class="pilot-pairing" hidden>
+        <label for="pilot-token">Pairing token from server</label>
+        <input id="pilot-token" type="password" autocomplete="off">
+        <button id="pilot-pair" type="button">Pair</button>
+      </div>
+      <div class="pilot-grid">
+        <div class="pilot-joystick">
+          <span>Forward ↑</span>
+          <div id="pilot-stick" role="slider" aria-label="Longitudinal joystick" aria-disabled="true" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+            <div class="pilot-cross"></div><div class="pilot-ring"></div><div id="pilot-knob"></div>
+          </div>
+          <span>↓ Reverse</span>
+          <p class="notice">Drag vertically or use ↑ / ↓. Release to brake. Steering is unavailable in planar F6.</p>
+        </div>
+        <div class="pilot-settings">
+          <span class="label">Requested speed</span><strong id="pilot-request" class="pilot-reading">0.000 m/s</strong>
+          <label for="pilot-speed">Speed ceiling <strong id="pilot-limit">0.15 m/s</strong></label>
+          <input id="pilot-speed" type="range" min="50" max="300" step="25" value="150">
+          <p class="notice">Reference acceleration ≤ 0.20 m/s² · pitch reference ±2° · lease 250 ms.</p>
+          <button id="pilot-stop" class="pilot-stop" type="button">■ STOP · Space</button>
+          <button id="pilot-restart" type="button" disabled>New trial</button>
+        </div>
+      </div>
+      <div class="pilot-disturbance">
+        <h3>External disturbance</h3>
+        <div class="plot-controls">
+          <button id="pilot-push-back" type="button" disabled>← Push back</button>
+          <label for="pilot-force">Force</label><select id="pilot-force"><option value="250">0.25 N</option><option value="500">0.5 N</option><option value="1000" selected>1 N</option><option value="2000">2 N</option><option value="5000">5 N</option></select>
+          <button id="pilot-push-forward" type="button" disabled>Push forward →</button>
+        </div>
+        <p id="pilot-result" class="notice" role="status">Waiting for the simulation.</p>
+      </div>
+    </section>
     <section class="dashboard" aria-label="Telemetry dashboard">
       <section class="panel attitude-model-panel">
         <div class="section-head"><h2>Robot attitude</h2><span id="attitude-model-status" class="pill" data-tone="muted">Loading model…</span></div>

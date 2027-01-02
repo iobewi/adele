@@ -152,6 +152,7 @@ pub struct Adapter {
     last_applied: Option<u64>,
     last_acquisition: Option<u64>,
     observer: Option<ObservationCache>,
+    navigation_reference_mdeg: i32,
 }
 
 fn add(a: u64, b: u64) -> Result<u64, Fault> {
@@ -199,6 +200,7 @@ impl Adapter {
             last_applied: None,
             last_acquisition: None,
             observer: None,
+            navigation_reference_mdeg: 0,
         })
     }
 
@@ -469,6 +471,11 @@ impl Adapter {
         Ok(events)
     }
 
+    /// Simulation-only reference, sampled at the next actual controller entry.
+    pub(crate) fn navigation_reference(&mut self, reference_mdeg: i32) {
+        self.navigation_reference_mdeg = reference_mdeg.clamp(-2_000, 2_000);
+    }
+
     fn start(&mut self, events: &mut Vec<Event>) -> Result<(), Fault> {
         if self.pending.is_some() || self.fault.is_some() {
             return Ok(());
@@ -483,13 +490,15 @@ impl Adapter {
         let stamps = [self.now_ns, projection, completion];
         let mut calls = 0_usize;
         events.push(Event::Entry(ticket.observation.acquisition_ns));
-        let result = self
-            .controller
-            .update(&inertial_sample(ticket.observation), || {
+        let result = self.controller.update_with_reference(
+            &inertial_sample(ticket.observation),
+            || {
                 let time = stamps[calls.min(2)] / 1000;
                 calls += 1;
                 time
-            });
+            },
+            self.navigation_reference_mdeg,
+        );
         // Production may return early at entry/projection. No fake later read.
         let finish_ns = stamps[calls.saturating_sub(1).min(2)];
         let snapshot = self.controller.snapshot();
@@ -641,6 +650,7 @@ impl Adapter {
     /// Disarm without clearing the supervisory fault. No queued command
     /// survives disarm; the call must not reenter a virtual active callback.
     pub fn disarm(&mut self) -> Result<(), Fault> {
+        self.navigation_reference_mdeg = 0;
         if self.pending.is_some() {
             return Err(Fault::Busy);
         }
@@ -660,6 +670,7 @@ impl Adapter {
     /// Explicit reset discards every pending result and clears the production
     /// lifecycle. Refuse reset while a synchronous call is still in flight.
     pub fn reset(&mut self) -> Result<(), Fault> {
+        self.navigation_reference_mdeg = 0;
         if self.pending.is_some() {
             return Err(Fault::Busy);
         }

@@ -633,3 +633,85 @@ fn unconfigured_source_uses_optional_wheel_status_and_precedence() {
     f["operation"] = json!({"state":"armed","stop_reason":null});
     publish(&f, &mut rx, "configuration_missing");
 }
+
+async fn bench_post(port: u16, origin: &str, body: &Value) -> String {
+    let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let body = body.to_string();
+    socket.write_all(format!(
+        "POST /api/bench HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()
+    ).as_bytes()).await.unwrap();
+    let mut result = String::new();
+    tokio::time::timeout(Duration::from_secs(3), socket.read_to_string(&mut result))
+        .await
+        .unwrap()
+        .unwrap();
+    result
+}
+
+#[tokio::test]
+async fn navigation_requires_token_origin_active_wire_epoch_and_simulation() {
+    use adele_web::transport::BenchAction;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let origin = format!("http://127.0.0.1:{port}");
+    let (hub, rx, token) = Hub::bench();
+    let mut state = example();
+    hub.publish(state.clone()).unwrap();
+    let server = hub.clone();
+    tokio::spawn(async move {
+        adele_web::transport::serve(listener, server, port)
+            .await
+            .unwrap()
+    });
+    let mut client = connect(port).await;
+    let wire = next_state(&mut client).await;
+    let mut request = json!({"token":token,"stream_id":wire["stream_id"],"command":{"action":"drive","speed_mm_s":100}});
+    assert!(bench_post(port, "http://other", &request)
+        .await
+        .starts_with("HTTP/1.1 403"));
+    let mut wrong = request.clone();
+    wrong["token"] = json!("bad");
+    assert!(bench_post(port, &origin, &wrong)
+        .await
+        .starts_with("HTTP/1.1 403"));
+    wrong = request.clone();
+    wrong["stream_id"] = json!("old");
+    assert!(bench_post(port, &origin, &wrong)
+        .await
+        .starts_with("HTTP/1.1 409"));
+    wrong = request.clone();
+    wrong["command"]["speed_mm_s"] = json!(301);
+    assert!(bench_post(port, &origin, &wrong)
+        .await
+        .starts_with("HTTP/1.1 400"));
+    assert!(rx.try_recv().is_err());
+    let worker = std::thread::spawn(move || {
+        let r = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(r.action, BenchAction::Drive { speed_mm_s: 100 });
+        r.reply.send(json!({"applied":true})).unwrap();
+    });
+    let accepted = bench_post(port, &origin, &request).await;
+    assert!(accepted.starts_with("HTTP/1.1 200"), "{accepted}");
+    assert!(accepted.contains("\"applied\":true"));
+    worker.join().unwrap();
+    state["sequence"] = json!(1);
+    state["run_state"] = json!("ended");
+    state["end_reason"] = json!("completed");
+    hub.publish(state).unwrap();
+    assert!(bench_post(port, &origin, &request)
+        .await
+        .starts_with("HTTP/1.1 409"));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        adele_web::transport::serve(listener, Hub::default(), port)
+            .await
+            .unwrap()
+    });
+    request["token"] = json!("anything");
+    assert!(
+        bench_post(port, &format!("http://127.0.0.1:{port}"), &request)
+            .await
+            .starts_with("HTTP/1.1 404")
+    );
+}

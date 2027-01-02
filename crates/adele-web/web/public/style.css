@@ -107,3 +107,26 @@ button[aria-pressed="true"] { border-color: var(--warn); color: var(--warn); }
 .motion-readouts dd { margin: 0; font-variant-numeric: tabular-nums; }
 
 .motion-panel { margin-top: 16px; }
+
+.pilot-panel { margin-bottom: 16px; }
+.pilot-grid { display:grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap:28px; margin-top:20px; align-items:center; }
+.pilot-joystick { display:flex; flex-direction:column; align-items:center; gap:9px; text-align:center; }
+.pilot-joystick > span { font-size:12px; color:var(--muted); font-weight:600; text-transform:uppercase; }
+#pilot-stick { width:210px; height:210px; max-width:100%; aspect-ratio:1; position:relative; border:1px solid #536474; border-radius:50%; background:radial-gradient(circle,#213b45,#17212d 70%); touch-action:none; cursor:grab; user-select:none; }
+#pilot-stick[aria-disabled=true] {opacity:.55; cursor:default;}
+.pilot-cross { position:absolute; inset:12%; border:1px dashed #64778a; border-radius:50%; }
+.pilot-ring { position:absolute; inset:28%; border:1px solid #536474; border-radius:50%; }
+#pilot-knob { position:absolute; width:72px; height:72px; left:50%; top:50%; transform:translate(-50%,-50%); border-radius:50%; background:#258b99; border:2px solid #76d1dc; box-shadow:0 6px 16px #0005,inset 0 0 0 10px #258b99,inset 0 0 0 12px #76d1dc; pointer-events:none; }
+.pilot-settings {display:flex; flex-direction:column; gap:12px; min-width:0;}
+.pilot-reading {font-size:30px; font-variant-numeric:tabular-nums;}
+.pilot-settings label {display:flex; justify-content:space-between; gap:8px; align-items:center;}
+#pilot-speed { width:100%; accent-color:var(--accent); }
+.pilot-stop {background:#9e3232; border-color:#d06565; min-height:46px; font-weight:700;}
+.pilot-stop:hover {background:#bf4141;}
+.pilot-panel button:disabled {opacity:.45;cursor:default;}
+.pilot-disturbance {margin-top:18px;border-top:1px solid var(--line);padding-top:10px;}
+.pilot-disturbance h3 {margin-top:0;}
+.pilot-disturbance .plot-controls {margin-top:10px;}
+.pilot-pairing {margin-top:12px;}
+.pilot-pairing input {max-width:100%; padding:8px; margin:4px;}
+@media (max-width:620px) {.pilot-grid {grid-template-columns:1fr;gap:12px;} .pilot-settings {gap:8px;}}

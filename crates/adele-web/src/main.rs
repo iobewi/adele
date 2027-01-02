@@ -1,5 +1,5 @@
 //! GUI-02 host. The UI and simulator commands are later stages.
-use adele_web::transport::{serve, Hub};
+use adele_web::transport::{serve, serve_https_proxy, BenchAction, BenchRequest, Hub};
 use adele_web::{motion, state};
 use balance_sim::closed_loop::{trial, Fixture};
 use balance_sim::control_adapter::CommittedObservation;
@@ -13,7 +13,15 @@ use std::time::{Duration, Instant};
 
 const PERIOD_NS: u64 = 16_666_667;
 
-fn simulation(hub: Hub, fixture: Fixture) {
+const LEASE_NS: u64 = 250_000_000;
+const LEASE: Duration = Duration::from_nanos(LEASE_NS);
+
+fn simulation(
+    hub: Hub,
+    fixture: Fixture,
+    epoch: &str,
+    bench: Option<&std::sync::mpsc::Receiver<BenchRequest>>,
+) {
     let last = Arc::new(Mutex::new(None::<Value>));
     let out = last.clone();
     let destination = hub.clone();
@@ -27,6 +35,7 @@ fn simulation(hub: Hub, fixture: Fixture) {
     let mut next_ns = 0;
     let mut sequence = 0;
     let mut failed = false;
+    let stream = epoch.to_owned();
     let observer = Box::new(move |sample: CommittedObservation| {
         if failed {
             return;
@@ -50,6 +59,7 @@ fn simulation(hub: Hub, fixture: Fixture) {
         }
         previous_observation = Some(observed);
         let mut frame = state::project(sample);
+        frame["stream_id"] = json!(stream);
         frame["sequence"] = json!(source_sequence);
         source_sequence += 1;
         let estimate = match motion.observe(&frame) {
@@ -77,7 +87,42 @@ fn simulation(hub: Hub, fixture: Fixture) {
             *saved = Some(frame);
         }
     });
-    let outcome = trial::run_observed(fixture, 1500, 1, 60_000_000_000, observer);
+    let outcome = if let Some(bench) = bench {
+        let mut drive = None::<(String, i32, u64, Instant)>;
+        trial::run_bench(1500, 1, 60_000_000_000, observer, |at, can_push| {
+            if drive
+                .as_ref()
+                .is_some_and(|(_, _, deadline, wall)| at >= *deadline || Instant::now() >= *wall)
+            {
+                drive = None;
+            }
+            let mut input = trial::BenchInput::default();
+            if let Ok(request) = bench.try_recv() {
+                if !request.reply.is_closed()
+                    && request.received.elapsed() < LEASE
+                    && request.stream_id == epoch
+                {
+                    match request.action {
+                        BenchAction::Drive {speed_mm_s} if speed_mm_s==0 || drive.as_ref().is_none_or(|(owner,_,_,_)|owner==&request.wire_id) => {
+                            if request.reply.send(json!({"applied":true,"source_time_ns":at,"speed_mm_s":speed_mm_s})).is_ok() {
+                                drive = (speed_mm_s!=0).then(|| (request.wire_id,speed_mm_s,at+LEASE_NS,request.received+LEASE));
+                            }
+                        }
+                        BenchAction::Push {force_mn} if can_push => {
+                            if request.reply.send(json!({"applied":true,"source_time_ns":at,"force_mn":force_mn,"duration_ns":trial::BENCH_PULSE_NS})).is_ok() {
+                                input.push_mn=Some(force_mn);
+                            }
+                        }
+                        _ => { let _=request.reply.send(json!({"applied":false})); }
+                    }
+                }
+            }
+            input.speed_mm_s = drive.as_ref().map_or(0, |(_, speed, _, _)| *speed);
+            input
+        })
+    } else {
+        trial::run_observed(fixture, 1500, 1, 60_000_000_000, observer)
+    };
     let Some(mut frame) = last.lock().ok().and_then(|mut v| v.take()) else {
         return;
     };
@@ -96,6 +141,34 @@ fn simulation(hub: Hub, fixture: Fixture) {
                 m["max_steps_per_s"] = json!({"left":r[0].get(),"right":r[1].get()});
             }
             let _ = hub.publish_motion(frame, m);
+        }
+    }
+}
+
+fn bench_loop(hub: Hub, receiver: std::sync::mpsc::Receiver<BenchRequest>) {
+    let mut counter = 0_u64;
+    loop {
+        let epoch = format!("bench_{counter}");
+        simulation(hub.clone(), Fixture::DynamicF6, &epoch, Some(&receiver));
+        loop {
+            let Ok(request) = receiver.recv() else {
+                return;
+            };
+            if request.reply.is_closed() || request.received.elapsed() >= LEASE {
+                continue;
+            }
+            if request.stream_id == epoch && request.action == BenchAction::Restart {
+                if request
+                    .reply
+                    .send(json!({"applied":true,"stream_id":format!("bench_{}",counter+1)}))
+                    .is_ok()
+                {
+                    counter += 1;
+                    break;
+                }
+            } else {
+                let _ = request.reply.send(json!({"applied":false}));
+            }
         }
     }
 }
@@ -150,16 +223,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mode = args.first().map_or("f6", String::as_str);
     let port = args.get(1).map_or(Ok(8080), |p| p.parse::<u16>())?;
-    if !matches!(mode, "f1" | "f6" | "stdin") || args.len() > 2 || port == 0 {
-        return Err("usage: adele-web [f1|f6|stdin] [port]".into());
+    if !matches!(mode, "f1" | "f6" | "stdin" | "bench") || args.len() > 2 || port == 0 {
+        return Err("usage: adele-web [f1|f6|stdin|bench] [port]".into());
     }
     let listener =
         tokio::net::TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).await?;
-    let hub = Hub::default();
+    let proxy_origin = std::env::var("ADELE_BENCH_HTTPS_ORIGIN").ok();
+    if proxy_origin.is_some() && mode != "bench" {
+        return Err("HTTPS proxy option only valid for bench".into());
+    }
+    let (hub, bench) = if mode == "bench" {
+        let (hub, rx, token) = Hub::bench();
+        if proxy_origin.is_some() {
+            println!("Bench pairing token: {token}");
+        }
+        (hub, Some(rx))
+    } else {
+        (Hub::default(), None)
+    };
     let destination = hub.clone();
     let selected = mode.to_owned();
     thread::spawn(move || {
-        if selected == "stdin" {
+        if let Some(receiver) = bench {
+            bench_loop(destination, receiver);
+        } else if selected == "stdin" {
             real_ingress(destination);
         } else {
             let fixture = if selected == "f1" {
@@ -167,10 +254,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 Fixture::DynamicF6
             };
-            simulation(destination, fixture);
+            simulation(destination, fixture, "producer", None);
         }
     });
-    println!("http://127.0.0.1:{port} (mode {mode}, read-only)");
-    serve(listener, hub, port).await?;
+    if let Some(origin) = proxy_origin {
+        println!("{origin} (bench via trusted HTTPS reverse proxy)");
+        serve_https_proxy(listener, hub, origin).await?;
+    } else {
+        println!("http://127.0.0.1:{port} (mode {mode})");
+        serve(listener, hub, port).await?;
+    }
     Ok(())
 }

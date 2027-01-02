@@ -1,3 +1,4 @@
+import { axis, keyAxis } from "../src/pilot";
 import { metricStep } from "../src/motion-view";
 import { Quaternion, Vector3 } from "three";
 import { tiltRotation, TiltDisplay } from "../src/tilt";
@@ -588,4 +589,16 @@ test("v2 rate-window chronology and metric graduations", () => {
     for (const [minimum,want] of [[.013,.02],[.021,.05],[.101,.2],[.6,1],[1.01,2],[6,10]]) {
         assert(Math.abs(metricStep(minimum)-want)<1e-12);
     }
+});
+
+test("pilot proportional axis, dead zone and opposing keyboard keys", () => {
+    assert.equal(axis(.05),0);
+    assert.equal(axis(-.1),0);
+    assert.equal(axis(2),1);
+    assert.equal(axis(-2),-1);
+    assert.ok(Math.abs(axis(.55)-.5)<1e-12);
+    assert.equal(keyAxis(new Set(["ArrowUp"])),1);
+    assert.equal(keyAxis(new Set(["ArrowDown"])),-1);
+    assert.equal(keyAxis(new Set(["ArrowUp","ArrowDown"])),0);
+    assert.equal(keyAxis(new Set(["ArrowLeft","ArrowRight"])),0);
 });

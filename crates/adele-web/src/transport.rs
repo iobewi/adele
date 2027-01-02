@@ -2,17 +2,21 @@
 use crate::motion;
 use crate::state::{self, Ingress, OptionalStatus, MAX_MESSAGE};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::serve::ListenerExt;
 use axum::Json;
 use axum::{routing::get, Router};
+use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
+use tokio::sync::oneshot;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
 const CAPACITY: usize = 32;
@@ -108,6 +112,41 @@ pub struct Hub {
     tx: broadcast::Sender<Published>,
     publication: Arc<Mutex<Publication>>,
     clock: Arc<HostClock>,
+    bench: Option<Bench>,
+}
+
+type WireEpochs = Arc<Mutex<HashMap<u64, (String, String)>>>;
+
+#[derive(Clone)]
+struct Bench {
+    token: String,
+    tx: mpsc::SyncSender<BenchRequest>,
+    epochs: WireEpochs,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BenchAction {
+    Drive { speed_mm_s: i32 },
+    Push { force_mn: i32 },
+    Restart,
+}
+
+#[derive(Debug)]
+pub struct BenchRequest {
+    pub stream_id: String,
+    pub wire_id: String,
+    pub action: BenchAction,
+    pub received: std::time::Instant,
+    pub reply: oneshot::Sender<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BenchCommand {
+    token: String,
+    stream_id: String,
+    command: BenchAction,
 }
 
 impl Default for Hub {
@@ -119,11 +158,33 @@ impl Default for Hub {
             tx,
             publication: Arc::new(Mutex::new(Publication::default())),
             clock: Arc::new(HostClock::new()),
+            bench: None,
         }
     }
 }
 
 impl Hub {
+    /// Explicit simulation-only capability. The physical ingress never gets one.
+    pub fn bench() -> (Self, mpsc::Receiver<BenchRequest>, String) {
+        let mut bytes = [0_u8; 32];
+        getrandom::fill(&mut bytes).expect("bench entropy");
+        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let bench = Bench {
+            token: token.clone(),
+            tx,
+            epochs: Default::default(),
+        };
+        (
+            Self {
+                bench: Some(bench),
+                ..Self::default()
+            },
+            rx,
+            token,
+        )
+    }
+
     /// Exactly one selected producer. Validation and enqueue happen in the
     /// same order. No socket operation occurs here.
     pub fn publish(&self, frame: Value) -> Result<(), &'static str> {
@@ -231,9 +292,14 @@ fn exactly(headers: &HeaderMap, name: header::HeaderName, expected: &str) -> boo
 /// HTTP and WS share the same explicit loopback authority.
 pub fn router(hub: Hub, port: u16) -> Router {
     let host = format!("127.0.0.1:{port}");
+    let origin = format!("http://{host}");
+    router_authority(hub, host, origin)
+}
+
+fn router_authority(hub: Hub, host: String, origin: String) -> Router {
     let server = Server {
         hub,
-        origin: format!("http://{host}"),
+        origin,
         host,
         next_connection: Arc::new(AtomicU64::new(0)),
     };
@@ -247,7 +313,100 @@ pub fn router(hub: Hub, port: u16) -> Router {
         .route("/api/v1/clock", get(clock))
         .route("/api/v1/state", get(upgrade))
         .route("/api/v2/state", get(upgrade_v2))
+        .route(
+            "/api/bench",
+            get(bench_capability)
+                .post(bench_command)
+                .layer(DefaultBodyLimit::max(1024)),
+        )
         .with_state(server)
+}
+
+async fn bench_capability(State(s): State<Server>, headers: HeaderMap) -> Response {
+    if !exactly(&headers, header::HOST, &s.host)
+        || (headers.contains_key(header::ORIGIN) && !exactly(&headers, header::ORIGIN, &s.origin))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(bench) = &s.hub.bench else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    // Never reveal the pairing token through the optional HTTPS proxy.
+    let token = if s.origin.starts_with("https://") {
+        None
+    } else {
+        Some(&bench.token)
+    };
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"token":token})),
+    )
+        .into_response()
+}
+
+async fn bench_command(
+    State(s): State<Server>,
+    headers: HeaderMap,
+    Json(command): Json<BenchCommand>,
+) -> Response {
+    if !exactly(&headers, header::HOST, &s.host) || !exactly(&headers, header::ORIGIN, &s.origin) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(bench) = &s.hub.bench else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if command.token != bench.token {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let valid = match command.command {
+        BenchAction::Drive { speed_mm_s } => speed_mm_s.unsigned_abs() <= 300,
+        BenchAction::Push { force_mn } => force_mn != 0 && force_mn.unsigned_abs() <= 5000,
+        BenchAction::Restart => true,
+    };
+    if !valid {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let source = bench.epochs.lock().ok().and_then(|e| {
+        e.values()
+            .find(|(wire, _)| wire == &command.stream_id)
+            .map(|(_, source)| source.clone())
+    });
+    let Some(source) = source else {
+        return StatusCode::CONFLICT.into_response();
+    };
+    let allowed = s.hub.publication.lock().ok().is_some_and(|p| {
+        p.ingress.current().is_some_and(|v| {
+            v["source_kind"] == "simulated"
+                && v["stream_id"] == source
+                && match command.command {
+                    BenchAction::Restart => v["run_state"] == "ended",
+                    _ => v["run_state"] == "running" && v["operation"]["state"] == "armed",
+                }
+        })
+    });
+    if !allowed {
+        return StatusCode::CONFLICT.into_response();
+    }
+    let (reply, result) = oneshot::channel();
+    if bench
+        .tx
+        .try_send(BenchRequest {
+            stream_id: source,
+            wire_id: command.stream_id,
+            action: command.command,
+            received: std::time::Instant::now(),
+            reply,
+        })
+        .is_err()
+    {
+        return StatusCode::CONFLICT.into_response();
+    }
+    // A reply is generated only at a physical calendar boundary. Expired
+    // requests are discarded by the simulation worker, never applied late.
+    match time::timeout(Duration::from_millis(250), result).await {
+        Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
+        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 
 fn configure_socket(socket: &mut tokio::net::TcpStream) {
@@ -258,7 +417,45 @@ fn configure_socket(socket: &mut tokio::net::TcpStream) {
 
 /// Serve with low-latency TCP and independent terminal heartbeat scheduling.
 pub async fn serve(listener: tokio::net::TcpListener, hub: Hub, port: u16) -> std::io::Result<()> {
-    let app = router(hub.clone(), port);
+    serve_router(listener, hub.clone(), router(hub, port)).await
+}
+
+/// Optional external HTTPS authority, TLS terminated by a trusted local reverse
+/// proxy. The listening socket remains loopback-only; pairing is mandatory.
+pub async fn serve_https_proxy(
+    listener: tokio::net::TcpListener,
+    hub: Hub,
+    origin: String,
+) -> std::io::Result<()> {
+    let host = origin
+        .strip_prefix("https://")
+        .filter(|h| {
+            !h.is_empty()
+                && h.bytes().all(|c| {
+                    c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b':' | b'[' | b']')
+                })
+        })
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "expected exact HTTPS origin without path",
+            )
+        })?
+        .to_owned();
+    if hub.bench.is_none() || !listener.local_addr()?.ip().is_loopback() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "proxy requires loopback bench",
+        ));
+    }
+    serve_router(listener, hub.clone(), router_authority(hub, host, origin)).await
+}
+
+async fn serve_router(
+    listener: tokio::net::TcpListener,
+    hub: Hub,
+    app: Router,
+) -> std::io::Result<()> {
     let listener = listener.tap_io(configure_socket);
     let heartbeat = async {
         let mut ticks = time::interval_at(Instant::now() + HEARTBEAT_PERIOD, HEARTBEAT_PERIOD);
@@ -379,10 +576,11 @@ async fn upgrade(State(s): State<Server>, headers: HeaderMap, ws: WebSocketUpgra
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let clock = s.hub.clock.clone();
+    let bench = s.hub.bench.clone();
     ws.protocols([TIMED_PROTOCOL])
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| stream(socket, rx, current, id, clock, false))
+        .on_upgrade(move |socket| stream(socket, rx, current, id, clock, false, bench))
 }
 
 async fn upgrade_v2(State(s): State<Server>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
@@ -408,10 +606,11 @@ async fn upgrade_v2(State(s): State<Server>, headers: HeaderMap, ws: WebSocketUp
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let clock = s.hub.clock.clone();
+    let bench = s.hub.bench.clone();
     ws.protocols([V2_PROTOCOL])
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| stream(socket, rx, current, id, clock, true))
+        .on_upgrade(move |socket| stream(socket, rx, current, id, clock, true, bench))
 }
 
 async fn stream(
@@ -421,6 +620,7 @@ async fn stream(
     id: u64,
     clock: Arc<HostClock>,
     v2: bool,
+    bench: Option<Bench>,
 ) {
     let timed = socket.protocol().is_some_and(|p| {
         p.as_bytes()
@@ -485,6 +685,11 @@ async fn stream(
                     old_epoch = Some(source_epoch.to_owned());
                     epoch += 1;
                     sequence = 0;
+                    if let Some(bench) = &bench {
+                        if let Ok(mut epochs) = bench.epochs.lock() {
+                            epochs.insert(id,(format!("web_{id}_{epoch}"),source_epoch.to_owned()));
+                        }
+                    }
                 }
                 frame["stream_id"] = json!(format!("web_{id}_{epoch}"));
                 frame["sequence"] = json!(sequence);
@@ -517,6 +722,11 @@ async fn stream(
                     break;
                 }
             }
+        }
+    }
+    if let Some(bench) = &bench {
+        if let Ok(mut epochs) = bench.epochs.lock() {
+            epochs.remove(&id);
         }
     }
     let _ = tokio::time::timeout(MAX_SEND, socket.send(Message::Close(None))).await;

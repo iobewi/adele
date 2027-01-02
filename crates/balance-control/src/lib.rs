@@ -170,6 +170,18 @@ impl BalanceController {
 
     /// Run once per NEW IMU sample; do not infer new data from a timer tick.
     pub fn update(&mut self, attitude: Attitude, now_us: u64) -> Result<VelocityCommand, Fault> {
+        self.update_with_reference(attitude, now_us, 0)
+    }
+
+    /// Experimental navigation input in mdeg. The measured tilt, never the
+    /// tracking error, is used for the absolute safety guard. Derivative
+    /// remains on measurement (no reference derivative kick).
+    pub fn update_with_reference(
+        &mut self,
+        attitude: Attitude,
+        now_us: u64,
+        reference_mdeg: i32,
+    ) -> Result<VelocityCommand, Fault> {
         if let Some(fault) = self.fault {
             return Err(fault);
         }
@@ -199,6 +211,11 @@ impl BalanceController {
             return self.fail(Fault::BadSampleInterval);
         }
 
+        // The separate reference is bounded; never modify the IMU observation.
+        let reference = reference_mdeg.clamp(-2_000, 2_000);
+        let Some(error) = attitude.angle_mdeg.checked_sub(reference) else {
+            return self.fail(Fault::OutputOverflow);
+        };
         // Maintain the historical measured pitch/rate convention and apply
         // motor polarity afterwards. This avoids negating i32::MIN as i32.
         // On the stateful path the output is already bounded symmetrically.
@@ -207,7 +224,7 @@ impl BalanceController {
                 return self.fail(Fault::BadSampleInterval);
             };
             let Ok(result) = pid.step(Sample {
-                error: attitude.angle_mdeg,
+                error,
                 elapsed_us,
                 derivative: Derivative::External(attitude.gyro_mdeg_s),
             }) else {
@@ -215,7 +232,7 @@ impl BalanceController {
             };
             i64::from(result.output)
         } else {
-            let Ok(sum) = self.pd.evaluate(attitude.angle_mdeg, attitude.gyro_mdeg_s) else {
+            let Ok(sum) = self.pd.evaluate(error, attitude.gyro_mdeg_s) else {
                 return self.fail(Fault::OutputOverflow);
             };
             sum
@@ -278,6 +295,34 @@ mod tests {
         let mut controller = BalanceController::new(config()).unwrap();
         controller.arm().unwrap();
         controller
+    }
+
+    #[test]
+    fn navigation_reference_is_bounded_and_cannot_hide_actual_tilt() {
+        let mut c = armed();
+        assert_eq!(
+            c.update_with_reference(sample(0, 0, 1000), 1000, 2000),
+            Ok(VelocityCommand::ZERO)
+        );
+        assert_eq!(
+            c.update_with_reference(sample(0, 0, 3400), 3400, 99_000)
+                .unwrap()
+                .left_steps_s,
+            20
+        );
+        assert_eq!(
+            c.update_with_reference(sample(20_001, 0, 5800), 5800, 2000),
+            Err(Fault::ExcessiveTilt)
+        );
+        assert!(!c.is_armed());
+        let mut legacy = armed();
+        let mut zero = armed();
+        for (t, a, g) in [(1000, 1000, 0), (3400, 500, 40), (5800, -100, 20)] {
+            assert_eq!(
+                legacy.update(sample(a, g, t), t),
+                zero.update_with_reference(sample(a, g, t), t, 0)
+            );
+        }
     }
 
     #[test]

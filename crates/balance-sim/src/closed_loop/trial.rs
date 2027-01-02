@@ -605,6 +605,124 @@ pub fn run_observed(
     .map(|_| ())
 }
 
+/// Live exploratory inputs, separate from the qualified scenarios.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BenchInput {
+    /// Signed longitudinal speed request, mm/s, range -300..300.
+    pub speed_mm_s: i32,
+    /// Optional new external force, mN, accepted only when can_push is true.
+    pub push_mn: Option<i32>,
+}
+
+pub const BENCH_PULSE_NS: u64 = 100_000_000;
+pub const BENCH_MAX_SPEED_MM_S: i32 = 300;
+
+/// The callback receives only the causal calendar time and pulse eligibility.
+/// A navigation reference is computed from committed STEP and IMU samples;
+/// no physical truth enters the control law.
+pub fn run_bench(
+    angle_mdeg: i32,
+    seed: u64,
+    horizon_ns: u64,
+    observer: Observer,
+    mut input: impl FnMut(u64, bool) -> BenchInput,
+) -> Result<()> {
+    let fixture = Fixture::DynamicF6;
+    run_with_input(
+        fixture,
+        robustness::frozen_gains(fixture),
+        angle_mdeg,
+        horizon_ns,
+        Case::Nominal,
+        robustness::setup(fixture, seed, Case::Nominal)?,
+        seed,
+        Some(observer),
+        Some(&mut input),
+    )
+    .map(|_| ())
+}
+
+#[derive(Default)]
+struct Navigation {
+    active: bool,
+    target: f64,
+    reference: f64,
+    measured: Option<f64>,
+    last_ns: Option<u64>,
+    anchor: Option<(u64, i64, i32)>,
+}
+impl Navigation {
+    fn update(
+        &mut self,
+        at: u64,
+        demand: i32,
+        observed: Option<crate::control_adapter::CommittedObservation>,
+    ) -> i32 {
+        self.active |= demand != 0;
+        if !self.active {
+            return 0;
+        }
+        let dt = self
+            .last_ns
+            .replace(at)
+            .map_or(0.0, |previous| (at - previous) as f64 * 1e-9);
+        let Some(o) = observed.filter(|o| {
+            o.armed
+                && o.fault.is_none()
+                && o.attitude.state == EstimatorState::Valid
+                && o.attitude.reference_ready
+        }) else {
+            self.anchor = None;
+            self.measured = None;
+            self.target = 0.0;
+            self.reference = 0.0;
+            return 0;
+        };
+        // Require a truly paired timestamp. Do not mix a fresh counter with an older tilt.
+        if let (Some(w), Some(t), Some(Ok((pitch, _)))) =
+            (o.wheels, o.attitude.sample_time, o.attitude.pitch_and_rate)
+        {
+            if w.sample_time_us == t.us()
+                && at / 1000 >= t.us()
+                && at / 1000 - t.us() <= 7_000
+                && w.steps_per_revolution != 0
+            {
+                let current = (t.us(), w.emitted_steps, pitch);
+                if let Some((old_time, count, old_pitch)) = self.anchor {
+                    if current.0 > old_time && current.0 - old_time >= 50_000 {
+                        let seconds = (current.0 - old_time) as f64 * 1e-6;
+                        let relative = (i128::from(current.1) - i128::from(count)) as f64
+                            * std::f64::consts::TAU
+                            / w.steps_per_revolution as f64;
+                        let tilt = (f64::from(pitch) - f64::from(old_pitch)).to_radians() / 1000.0;
+                        self.measured =
+                            Some(w.radius_um as f64 * 1e-6 * (relative + tilt) / seconds);
+                        self.anchor = Some(current);
+                    }
+                } else {
+                    self.anchor = Some(current);
+                }
+            }
+        }
+        // An unavailable or stale paired velocity observation cannot request a lean.
+        if self.anchor.is_none_or(|a| at / 1000 - a.0 > 100_000) {
+            self.anchor = None;
+            self.measured = None;
+        }
+        let Some(speed) = self.measured else {
+            self.target = 0.0;
+            self.reference = 0.0;
+            return 0;
+        };
+        let request = f64::from(demand.clamp(-BENCH_MAX_SPEED_MM_S, BENCH_MAX_SPEED_MM_S)) / 1000.0;
+        self.target += (request - self.target).clamp(-0.2 * dt, 0.2 * dt);
+        let desired = ((self.target - speed) * 6000.0).clamp(-2000.0, 2000.0);
+        // Limit reference slew and retain derivative on measurement in the PID.
+        self.reference += (desired - self.reference).clamp(-4000.0 * dt, 4000.0 * dt);
+        self.reference.round() as i32
+    }
+}
+
 fn run_configured(
     fixture: Fixture,
     gains: Gains,
@@ -685,6 +803,23 @@ fn run_with_setup(
     seed: u64,
     observer: Option<Observer>,
 ) -> Result<Trial> {
+    run_with_input(
+        fixture, gains, angle_mdeg, horizon_ns, case, setup, seed, observer, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_with_input(
+    fixture: Fixture,
+    gains: Gains,
+    angle_mdeg: i32,
+    horizon_ns: u64,
+    case: Case,
+    setup: robustness::Setup,
+    seed: u64,
+    observer: Option<Observer>,
+    mut bench: Option<&mut dyn FnMut(u64, bool) -> BenchInput>,
+) -> Result<Trial> {
     if horizon_ns == 0 || horizon_ns > super::HORIZON_NS || angle_mdeg.unsigned_abs() > 30_000 {
         return Err("invalid nominal trial".into());
     }
@@ -743,6 +878,8 @@ fn run_with_setup(
     let mut rms_integral = 0.0;
     let mut rms_duration = 0.0;
     let mut late_injected = false;
+    let mut pulse = None::<(u64, i32)>;
+    let mut navigation = Navigation::default();
     while at < end {
         let elapsed = at - release_ns;
         let mut next = pipeline
@@ -755,6 +892,33 @@ fn run_with_setup(
         }
         inputs.loads.axle_force_n = case.force(elapsed);
         inputs.right_loads.axle_force_n = case.force(next - release_ns);
+        if let Some(bench) = bench.as_deref_mut() {
+            if pulse.is_some_and(|(until, _)| at >= until) {
+                pulse = None;
+            }
+            let can_push = pulse.is_none() && end - at >= BENCH_PULSE_NS;
+            let command = bench(at, can_push);
+            adapter.navigation_reference(navigation.update(
+                at,
+                command.speed_mm_s,
+                adapter.committed_observation(),
+            ));
+            if let Some(force) = command.push_mn {
+                if !can_push || force == 0 || force.unsigned_abs() > 5000 {
+                    return Err("invalid bench force".into());
+                }
+                pulse = Some((at + BENCH_PULSE_NS, force));
+            }
+            if let Some((until, force)) = pulse {
+                next = next.min(until);
+                inputs.loads.axle_force_n = f64::from(force) / 1000.0;
+                inputs.right_loads.axle_force_n = if next == until {
+                    0.0
+                } else {
+                    inputs.loads.axle_force_n
+                };
+            }
+        }
         if next <= at {
             return Err("nonprogressing event calendar".into());
         }
@@ -984,6 +1148,52 @@ fn run_with_setup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bench_navigation_and_disturbances_use_physical_loop() {
+        let fixture = Fixture::DynamicF6;
+        let gains = robustness::frozen_gains(fixture);
+        let run_input = |input: &mut dyn FnMut(u64, bool) -> BenchInput| {
+            run_with_input(
+                fixture,
+                gains,
+                0,
+                6_000_000_000,
+                Case::Nominal,
+                robustness::setup(fixture, 1, Case::Nominal).unwrap(),
+                1,
+                Some(Box::new(|_| {})),
+                Some(input),
+            )
+            .unwrap()
+        };
+        let plain = run(fixture, gains, 0, 1, 6_000_000_000).unwrap();
+        assert_eq!(plain, run_input(&mut |_, _| BenchInput::default()));
+        for sign in [-1, 1] {
+            let mut start = None;
+            let driven = run_input(&mut |at, _| {
+                let elapsed = at - *start.get_or_insert(at);
+                BenchInput {
+                    speed_mm_s: if elapsed < 4_000_000_000 {
+                        sign * 100
+                    } else {
+                        0
+                    },
+                    push_mn: None,
+                }
+            });
+            eprintln!("drive {sign}: {:?}, {:?}", driven.stop, driven.final_state);
+            assert_eq!(driven.stop, Stop::Horizon);
+            assert!(driven.final_state.position_m * f64::from(sign) > 0.05);
+            assert!(driven.final_state.velocity_m_s.abs() < 0.05);
+        }
+        let mut push = Some(1000);
+        let disturbed = run_input(&mut |_, can_push| BenchInput {
+            speed_mm_s: 0,
+            push_mn: if can_push { push.take() } else { None },
+        });
+        assert_ne!(disturbed.trace, plain.trace);
+    }
 
     #[test]
     fn gui02_passive_observer_keeps_headless_trial_identical() {
