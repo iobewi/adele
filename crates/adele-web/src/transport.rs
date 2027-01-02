@@ -127,7 +127,8 @@ struct Bench {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BenchAction {
-    Drive { speed_mm_s: i32 },
+    Drive { speed_mm_s: i32, begin: bool },
+    Stop,
     Push { force_mn: i32 },
     Restart,
 }
@@ -359,9 +360,9 @@ async fn bench_command(
         return StatusCode::FORBIDDEN.into_response();
     }
     let valid = match command.command {
-        BenchAction::Drive { speed_mm_s } => speed_mm_s.unsigned_abs() <= 300,
-        BenchAction::Push { force_mn } => force_mn != 0 && force_mn.unsigned_abs() <= 5000,
-        BenchAction::Restart => true,
+        BenchAction::Drive { speed_mm_s, .. } => speed_mm_s.unsigned_abs() <= 300,
+        BenchAction::Push { force_mn } => force_mn != 0 && force_mn.unsigned_abs() <= 2000,
+        BenchAction::Restart | BenchAction::Stop => true,
     };
     if !valid {
         return StatusCode::BAD_REQUEST.into_response();

@@ -665,7 +665,7 @@ async fn navigation_requires_token_origin_active_wire_epoch_and_simulation() {
     });
     let mut client = connect(port).await;
     let wire = next_state(&mut client).await;
-    let mut request = json!({"token":token,"stream_id":wire["stream_id"],"command":{"action":"drive","speed_mm_s":100}});
+    let mut request = json!({"token":token,"stream_id":wire["stream_id"],"command":{"action":"drive","speed_mm_s":100,"begin":true}});
     assert!(bench_post(port, "http://other", &request)
         .await
         .starts_with("HTTP/1.1 403"));
@@ -685,14 +685,36 @@ async fn navigation_requires_token_origin_active_wire_epoch_and_simulation() {
         .await
         .starts_with("HTTP/1.1 400"));
     assert!(rx.try_recv().is_err());
+    wrong["command"] = json!({"action":"push","force_mn":5000});
+    assert!(bench_post(port, &origin, &wrong)
+        .await
+        .starts_with("HTTP/1.1 400"));
+    assert!(rx.try_recv().is_err());
+    let mut second = connect(port).await;
+    let second_wire = next_state(&mut second).await;
+    let stop =
+        json!({"token":token,"stream_id":second_wire["stream_id"],"command":{"action":"stop"}});
+    assert_ne!(second_wire["stream_id"], wire["stream_id"]);
     let worker = std::thread::spawn(move || {
         let r = rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!(r.action, BenchAction::Drive { speed_mm_s: 100 });
+        assert_eq!(
+            r.action,
+            BenchAction::Drive {
+                speed_mm_s: 100,
+                begin: true
+            }
+        );
+        r.reply.send(json!({"applied":true})).unwrap();
+        let r = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(r.action, BenchAction::Stop);
         r.reply.send(json!({"applied":true})).unwrap();
     });
     let accepted = bench_post(port, &origin, &request).await;
     assert!(accepted.starts_with("HTTP/1.1 200"), "{accepted}");
     assert!(accepted.contains("\"applied\":true"));
+    assert!(bench_post(port, &origin, &stop)
+        .await
+        .contains("\"applied\":true"));
     worker.join().unwrap();
     state["sequence"] = json!(1);
     state["run_state"] = json!("ended");

@@ -610,6 +610,8 @@ pub fn run_observed(
 pub struct BenchInput {
     /// Signed longitudinal speed request, mm/s, range -300..300.
     pub speed_mm_s: i32,
+    /// Explicit brake request, including before the first drive.
+    pub brake: bool,
     /// Optional new external force, mN, accepted only when can_push is true.
     pub push_mn: Option<i32>,
 }
@@ -656,9 +658,10 @@ impl Navigation {
         &mut self,
         at: u64,
         demand: i32,
+        brake: bool,
         observed: Option<crate::control_adapter::CommittedObservation>,
     ) -> i32 {
-        self.active |= demand != 0;
+        self.active |= demand != 0 || brake;
         if !self.active {
             return 0;
         }
@@ -901,10 +904,11 @@ fn run_with_input(
             adapter.navigation_reference(navigation.update(
                 at,
                 command.speed_mm_s,
+                command.brake,
                 adapter.committed_observation(),
             ));
             if let Some(force) = command.push_mn {
-                if !can_push || force == 0 || force.unsigned_abs() > 5000 {
+                if !can_push || force == 0 || force.unsigned_abs() > 2000 {
                     return Err("invalid bench force".into());
                 }
                 pulse = Some((at + BENCH_PULSE_NS, force));
@@ -1180,6 +1184,7 @@ mod tests {
                         0
                     },
                     push_mn: None,
+                    brake: false,
                 }
             });
             eprintln!("drive {sign}: {:?}, {:?}", driven.stop, driven.final_state);
@@ -1190,9 +1195,31 @@ mod tests {
         let mut push = Some(1000);
         let disturbed = run_input(&mut |_, can_push| BenchInput {
             speed_mm_s: 0,
+            brake: false,
             push_mn: if can_push { push.take() } else { None },
         });
         assert_ne!(disturbed.trace, plain.trace);
+        // An explicit stop after an idle push activates the outer loop,
+        // unlike an untouched bench (whose nominal trajectory is unchanged).
+        let mut push = Some(2000);
+        let coast = run_input(&mut |_, can_push| BenchInput {
+            push_mn: if can_push { push.take() } else { None },
+            ..BenchInput::default()
+        });
+        let mut push = Some(2000);
+        let mut stopped = false;
+        let braked = run_input(&mut |at, can_push| {
+            let brake = at >= 500_000_000 && !stopped;
+            stopped |= brake;
+            BenchInput {
+                brake,
+                push_mn: if can_push { push.take() } else { None },
+                ..BenchInput::default()
+            }
+        });
+        assert_eq!(braked.stop, Stop::Horizon);
+        assert!(braked.final_state.velocity_m_s.abs() < coast.final_state.velocity_m_s.abs());
+        assert!(braked.final_state.velocity_m_s.abs() < 0.03);
     }
 
     #[test]

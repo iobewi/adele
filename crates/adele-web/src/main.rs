@@ -16,6 +16,17 @@ const PERIOD_NS: u64 = 16_666_667;
 const LEASE_NS: u64 = 250_000_000;
 const LEASE: Duration = Duration::from_nanos(LEASE_NS);
 
+type DriveLease = Option<(String, i32, u64, Instant)>;
+
+// Only a fresh input may acquire an idle lease. Renewals cannot resurrect
+// a drive after STOP (including STOP from a different client).
+fn drive_allowed(drive: &DriveLease, wire: &str, speed: i32, begin: bool) -> bool {
+    match drive {
+        Some((owner, _, _, _)) => owner == wire,
+        None => speed == 0 || begin,
+    }
+}
+
 fn simulation(
     hub: Hub,
     fixture: Fixture,
@@ -88,7 +99,7 @@ fn simulation(
         }
     });
     let outcome = if let Some(bench) = bench {
-        let mut drive = None::<(String, i32, u64, Instant)>;
+        let mut drive: DriveLease = None;
         trial::run_bench(1500, 1, 60_000_000_000, observer, |at, can_push| {
             if drive
                 .as_ref()
@@ -103,9 +114,15 @@ fn simulation(
                     && request.stream_id == epoch
                 {
                     match request.action {
-                        BenchAction::Drive {speed_mm_s} if speed_mm_s==0 || drive.as_ref().is_none_or(|(owner,_,_,_)|owner==&request.wire_id) => {
+                        BenchAction::Drive {speed_mm_s, begin} if drive_allowed(&drive, &request.wire_id, speed_mm_s, begin) => {
                             if request.reply.send(json!({"applied":true,"source_time_ns":at,"speed_mm_s":speed_mm_s})).is_ok() {
                                 drive = (speed_mm_s!=0).then(|| (request.wire_id,speed_mm_s,at+LEASE_NS,request.received+LEASE));
+                            }
+                        }
+                        BenchAction::Stop => {
+                            if request.reply.send(json!({"applied":true,"source_time_ns":at,"speed_mm_s":0})).is_ok() {
+                                drive = None;
+                                input.brake = true;
                             }
                         }
                         BenchAction::Push {force_mn} if can_push => {
@@ -265,4 +282,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         serve(listener, hub, port).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod bench_tests {
+    use super::*;
+    #[test]
+    fn stopped_owner_cannot_renew_without_new_gesture() {
+        let drive = Some(("first".to_owned(), 100, LEASE_NS, Instant::now() + LEASE));
+        assert!(drive_allowed(&drive, "first", 100, false));
+        assert!(!drive_allowed(&drive, "other", 100, true));
+        assert!(!drive_allowed(&drive, "other", 0, false));
+        let stopped = None;
+        assert!(!drive_allowed(&stopped, "first", 100, false));
+        assert!(drive_allowed(&stopped, "first", 100, true));
+        assert!(drive_allowed(&stopped, "other", 100, true));
+    }
 }

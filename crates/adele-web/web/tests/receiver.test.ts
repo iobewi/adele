@@ -1,4 +1,4 @@
-import { axis, keyAxis } from "../src/pilot";
+import { axis, keyAxis, retainGesture } from "../src/pilot";
 import { metricStep } from "../src/motion-view";
 import { Quaternion, Vector3 } from "three";
 import { tiltRotation, TiltDisplay } from "../src/tilt";
@@ -601,4 +601,23 @@ test("pilot proportional axis, dead zone and opposing keyboard keys", () => {
     assert.equal(keyAxis(new Set(["ArrowDown"])),-1);
     assert.equal(keyAxis(new Set(["ArrowUp","ArrowDown"])),0);
     assert.equal(keyAxis(new Set(["ArrowLeft","ArrowRight"])),0);
+});
+
+test("pilot grace is bounded and cannot mask a fault, disconnect or pause", () => {
+    const f = frame();
+    const r = fresh();
+    live(r, f);
+    const base = r.view(1);
+    assert.equal(base.frame?.attitude.state, "valid");
+    for (const status of ["transport_delayed","transport_stale","clock_unavailable","source_frozen"] as const) {
+        const view = {...base,status,live:false};
+        assert(retainGesture(view, 400));
+        assert(!retainGesture(view, 400.001));
+        assert(!retainGesture({...view,connected:false},100));
+        assert(!retainGesture({...view,error:"bad"},100));
+        assert(!retainGesture({...view,frame:{...f,run_state:"paused"}},100));
+        assert(!retainGesture({...view,frame:{...f,attitude:{...f.attitude,state:"invalid"}}},100));
+    }
+    for (const status of ["inhibited","invalid","stale","degraded","awaiting_progress","data_error","ended"] as const)
+        assert(!retainGesture({...base,status},100));
 });

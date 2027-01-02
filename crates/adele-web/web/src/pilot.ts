@@ -11,7 +11,15 @@ export function axis(value: number): number {
 export function keyAxis(keys: ReadonlySet<string>): number {
     return Number(keys.has("ArrowUp")) - Number(keys.has("ArrowDown"));
 }
-type Command = {action:"drive",speed_mm_s:number} | {action:"push",force_mn:number} | {action:"restart"};
+// A brief display interruption may retain an existing gesture, but may
+// neither begin nor renew a drive until telemetry is live again.
+export function retainGesture(view: View, elapsedMs: number): boolean {
+    return view.connected && view.error === null && elapsedMs <= 400
+        && view.frame?.run_state === "running" && view.frame.operation.state === "armed"
+        && view.frame.attitude.state === "valid"
+        && ["transport_delayed","transport_stale","clock_unavailable","source_frozen"].includes(view.status);
+}
+type Command = {action:"drive",speed_mm_s:number,begin:boolean} | {action:"stop"} | {action:"push",force_mn:number} | {action:"restart"};
 
 export class Pilot {
     private available = false;
@@ -24,6 +32,12 @@ export class Pilot {
     private pending = false;
     private sent = 0;
     private stopPending = false;
+    private explicitStop = false;
+    private begin = false;
+    private stopping = false;
+    private paused = false;
+    private transientSince: number | null = null;
+    private restartRequested: string | null = null;
     private epoch: string | null = null;
     private readonly stick = byId("pilot-stick");
 
@@ -38,9 +52,10 @@ export class Pilot {
             this.message("Pairing token set; verified on first command.");
         });
         this.stick.addEventListener("pointerdown", e => {
-            if (!this.enabled || this.pointer !== null) return;
+            if (!this.enabled || this.pointer !== null || this.explicitStop || this.stopping) return;
             e.preventDefault();
             this.keys.clear();
+            this.begin = this.sent === 0;
             this.pointer = e.pointerId;
             this.stick.setPointerCapture(e.pointerId);
             this.move(e);
@@ -54,24 +69,26 @@ export class Pilot {
             });
         }
         window.addEventListener("keydown", e => {
-            if (!this.enabled || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-            if (e.target instanceof HTMLElement && e.target.closest("input,select,textarea,button,[contenteditable]")) return;
+            if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+            if (e.target instanceof HTMLElement && e.target.closest("input:not([type=range]),select,textarea,[contenteditable]")) return;
             if (!["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," "].includes(e.key)) return;
+            if (e.key === " ") { e.preventDefault(); if (!e.repeat) this.stop(); return; }
+            if (!this.enabled || this.explicitStop || this.stopping) return;
             e.preventDefault();
-            if (e.key === " ") { this.cancel(); return; }
             // Ignore keyboard autorepeat after a cancel until a fresh press.
             if (e.repeat || this.pointer !== null) return;
             if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
                 this.message("Steering unavailable in the planar F6 model.");
                 return;
             }
+            if (this.keys.size === 0 && this.sent === 0) this.begin = true;
             this.keys.add(e.key);
             this.draw();
             void this.tick();
         });
         window.addEventListener("keyup", e => {
             if (this.keys.delete(e.key)) {
-                if (this.input() === 0) this.stopPending = true;
+                if (this.input() === 0) { this.stopPending = true; this.begin = this.keys.size > 0; }
                 this.draw();
                 void this.tick();
             }
@@ -79,14 +96,14 @@ export class Pilot {
         window.addEventListener("blur", () => this.cancel());
         window.addEventListener("pagehide", () => this.cancel());
         document.addEventListener("visibilitychange", () => { if (document.hidden) this.cancel(); });
-        byId("pilot-stop").addEventListener("click", () => this.cancel());
+        byId("pilot-stop").addEventListener("click", () => this.stop());
         byId("pilot-speed").addEventListener("input", () => { this.draw(); void this.tick(); });
         for (const [id,sign] of [["pilot-push-back",-1],["pilot-push-forward",1]] as const) {
             byId(id).addEventListener("click", () => {
                 if (this.enabled) void this.send({action:"push",force_mn:sign*Number(byId<HTMLSelectElement>("pilot-force").value)});
             });
         }
-        byId("pilot-restart").addEventListener("click", () => { this.cancel(); void this.send({action:"restart"}); });
+        byId("pilot-restart").addEventListener("click", () => { this.clearInput(); void this.send({action:"restart"}); });
         window.setInterval(() => { void this.tick(); }, 70);
     }
 
@@ -122,16 +139,33 @@ export class Pilot {
 
     private message(text: string) { byId("pilot-result").textContent = text; }
 
-    cancel() {
-        if (!this.stick) return;
-        const active = this.input() !== 0 || this.sent !== 0 || this.pending;
+    private clearInput() {
         const id = this.pointer;
         this.pointer = null;
         this.pointerAxis = 0;
         this.keys.clear();
+        this.begin = false;
         if (id !== null && this.stick.hasPointerCapture(id)) this.stick.releasePointerCapture(id);
-        if (active) this.stopPending = true;
         this.draw();
+    }
+
+    private canStop() {
+        return this.frame?.run_state === "running" && this.frame.operation.state === "armed" && this.token !== null;
+    }
+
+    private stop() {
+        if (!this.canStop()) return;
+        this.clearInput();
+        this.stopPending = false;
+        this.explicitStop = true;
+        void this.tick();
+    }
+
+    cancel() {
+        if (!this.stick) return;
+        const active = this.input() !== 0 || this.sent !== 0;
+        this.clearInput();
+        if (active && this.canStop()) this.stopPending = true;
         void this.tick();
     }
 
@@ -140,13 +174,32 @@ export class Pilot {
         const simulated = this.available && view.frame?.source_kind === "simulated";
         byId("pilot-panel").hidden = !simulated;
         const epoch = view.frame?.stream_id ?? null;
-        const enabled = simulated && this.token !== null && view.status === "valid" && view.live
-            && view.frame?.run_state === "running" && view.frame.operation.state === "armed" && !document.hidden;
-        if (epoch !== this.epoch || (this.enabled && !enabled)) this.cancel();
+        const changed = epoch !== this.epoch;
         this.epoch = epoch;
         this.frame = simulated ? view.frame : null;
+        if (this.restartRequested !== null && epoch !== this.restartRequested
+            && simulated && view.connected && view.frame?.run_state === "running") {
+            this.restartRequested = null;
+            this.message("New running simulation trial observed.");
+        }
+        const enabled = simulated && this.token !== null && view.status === "valid" && view.live
+            && view.frame?.run_state === "running" && view.frame.operation.state === "armed" && !document.hidden;
+        if (enabled || changed) this.transientSince = null;
+        else this.transientSince ??= performance.now();
+        this.paused = !changed && !enabled && !document.hidden && simulated && this.token !== null
+            && (this.pointer !== null || this.keys.size > 0)
+            && retainGesture(view, performance.now() - (this.transientSince ?? performance.now()));
         this.enabled = enabled;
+        if (changed || !this.canStop()) {
+            this.clearInput();
+            this.sent = 0;
+            this.stopPending = false;
+            this.explicitStop = false;
+        } else if (!enabled && !this.paused && !this.stopping && (this.pointer !== null || this.keys.size > 0 || this.sent !== 0)) {
+            this.cancel();
+        }
         this.stick.setAttribute("aria-disabled", String(!enabled));
+        byId<HTMLButtonElement>("pilot-stop").disabled = !this.canStop();
         for (const id of ["pilot-push-back","pilot-push-forward"])
             byId<HTMLButtonElement>(id).disabled = !enabled || this.pending;
         byId<HTMLButtonElement>("pilot-restart").disabled = !simulated || !this.token || !view.connected
@@ -154,41 +207,74 @@ export class Pilot {
     }
 
     private async tick() {
-        if (this.pending || !this.frame || !this.token) return;
+        if (this.pending || !this.canStop()) return;
+        if (this.explicitStop) {
+            this.explicitStop = false;
+            this.stopping = true;
+            await this.send({action:"stop"});
+            this.stopping = false;
+            return;
+        }
+        if (this.paused && !this.stopPending) return;
         const speed = this.enabled && !this.stopPending ? this.demand() : 0;
         if (speed === 0 && this.sent === 0 && !this.stopPending) return;
-        await this.send({action:"drive",speed_mm_s:speed});
+        const begin = this.begin && speed !== 0;
+        if (speed !== 0) this.begin = false;
+        await this.send({action:"drive",speed_mm_s:speed,begin});
     }
 
     private async send(command: Command) {
         if (this.pending || !this.frame || !this.token) return;
         const epoch = this.frame.stream_id;
         this.pending = true;
+        if (command.action === "restart") this.restartRequested = epoch;
         try {
-            const response = await fetch("/api/bench",{
+            const request = () => fetch("/api/bench",{
                 method:"POST",headers:{"Content-Type":"application/json"},
                 body:JSON.stringify({token:this.token,stream_id:epoch,command}),
-                signal:AbortSignal.timeout(300),
+                // Host deadline remains 250 ms; this is only time allowed
+                // for the browser to receive the acknowledgment.
+                signal:AbortSignal.timeout(command.action === "drive" && command.speed_mm_s !== 0 ? 400 : 600),
             });
+            let response = await request();
+            // The one-item host queue can conflict with a concurrent
+            // heartbeat. Retry explicit STOP only, never a drive.
+            for (let retry=0; command.action === "stop" && response.status===409
+                && retry<2 && epoch===this.epoch && this.canStop(); retry++) {
+                await new Promise(resolve=>window.setTimeout(resolve,35));
+                if (epoch!==this.epoch || !this.canStop()) return;
+                response = await request();
+            }
             if (!response.ok || !(await response.json()).applied) throw new Error("not applied");
-            if (command.action === "drive") {
+            if (command.action !== "restart" && epoch !== this.epoch) return;
+            if (command.action === "stop") {
+                this.sent = 0;
+                this.stopPending = false;
+                this.message("Accepted speed request: 0.000 m/s (braking requested).");
+            } else if (command.action === "drive") {
                 this.sent = command.speed_mm_s;
-                if (this.sent === 0) this.stopPending = false;
+                if (this.sent === 0) {
+                    this.stopPending = false;
+                    // A held stick crossing the dead zone may start anew.
+                    this.begin = this.pointer !== null || this.keys.size > 0;
+                }
                 this.message("Accepted speed request: "+(this.sent/1000).toFixed(3)+" m/s (not measured speed).");
             } else if (command.action === "push") this.message("Physical force started: "+command.force_mn/1000+" N, up to 100 ms.");
             else this.message("New simulation trial started.");
         } catch {
+            if (epoch !== this.epoch) {
+                return;
+            }
             if (command.action === "drive") {
                 // A failed command does not keep a held input alive.
-                const id = this.pointer;
-                this.keys.clear(); this.pointerAxis=0; this.pointer=null; this.stopPending=false; this.sent=0;
-                if (id !== null && this.stick.hasPointerCapture(id)) this.stick.releasePointerCapture(id);
-                this.draw();
+                this.clearInput(); this.stopPending=false; this.sent=0;
             }
-            this.message("Command not confirmed. Motion lease expires automatically.");
+            this.message(command.action === "restart"
+                ? "Restart not yet confirmed; waiting for a new running trial."
+                : "Command not confirmed. Motion lease expires automatically.");
         } finally {
             this.pending = false;
-            if (this.stopPending) void this.tick();
+            if (this.stopPending || this.explicitStop) void this.tick();
         }
     }
 }
